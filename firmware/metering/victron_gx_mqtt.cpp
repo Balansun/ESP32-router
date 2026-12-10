@@ -12,8 +12,18 @@
 #include <ArduinoJson.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <atomic>
 #include <vector>
 
+#if BALANSUN_ENABLE_SOURCE_JSY_MK194
+#include "jsy_mk194t_meter.h"
+#endif
+
+/*
+ * Threading: the PubSubClient is owned by a dedicated FreeRTOS task on core 0 so a slow or
+ * unreachable GX broker never blocks the HTTP server / regulation loop on core 1. Other cores
+ * only set atomic request flags and read cached scalars.
+ */
 namespace {
 
 WiFiClient g_victronWifiClient;
@@ -25,10 +35,20 @@ bool g_grid_phase_ok[3] = {false, false, false};
 unsigned long g_lastBatteryRxMs = 0;
 unsigned long g_lastGridRxMs = 0;
 unsigned long g_lastConnectAttemptMs = 0;
+unsigned long g_lastKeepaliveMs = 0;
 bool g_loggedConnected = false;
+bool g_fullRepublishSent = false;
+TaskHandle_t g_victronTask = nullptr;
+std::atomic<bool> g_resetRequested{false};
+std::atomic<bool> g_connectedCached{false};
 
 constexpr unsigned long kConnectBackoffMs = 5000UL;
-constexpr uint32_t kSocketTimeoutMs = 2500;
+// ponytail: arduino-esp32 2.x WiFiClient::setTimeout() takes SECONDS (2500 meant ~41 min blocking).
+constexpr uint32_t kSocketTimeoutSec = 2;
+constexpr unsigned long kKeepaliveMs = 30000UL;
+constexpr uint32_t kTaskStack = 5120;
+constexpr UBaseType_t kTaskPriority = 3;
+constexpr TickType_t kTaskIdleTicks = pdMS_TO_TICKS(10);
 
 bool victron_active(void) { return balansun_active_source_get() == SourceId::VictronGx; }
 
@@ -72,8 +92,9 @@ void apply_surplus_to_globals(void) {
   house_apparent_import_va = hp.active_import_w;
   house_apparent_export_va = hp.active_export_w;
   meter_reading_valid = true;
+  // ponytail: do not touch last_metering_task_ms here — it drives the core 0 JSY poll cadence and a
+  // cross-core write made the unsigned delta wrap (back-to-back polls, shifted JSY frames).
   LastVictronMqttMillis = millis();
-  last_metering_task_ms = millis();
   BalansunPublishFromGlobals();
 }
 
@@ -134,6 +155,17 @@ void subscribe_topics(void) {
   }
 }
 
+void send_keepalive(void) {
+  const String pid = portal_id();
+  if (pid.length() == 0) return;
+  const String topic = "R/" + pid + "/keepalive";
+  // First keepalive asks for a full republish so subscribed values arrive at once; later ones don't.
+  const char *payload = g_fullRepublishSent ? "{\"keepalive-options\":[\"suppress-republish\"]}" : "";
+  g_victronMqtt.publish(topic.c_str(), payload);
+  g_fullRepublishSent = true;
+  g_lastKeepaliveMs = millis();
+}
+
 bool ensure_connected(void) {
   if (!victron_active() || !broker_configured()) return false;
   if (g_victronMqtt.connected()) return true;
@@ -141,7 +173,8 @@ bool ensure_connected(void) {
   if (g_lastConnectAttemptMs != 0 && (now - g_lastConnectAttemptMs) < kConnectBackoffMs) return false;
   g_lastConnectAttemptMs = now;
   const String host = ip32ToDotted(victron_broker_ip);
-  g_victronWifiClient.setTimeout(kSocketTimeoutMs);
+  g_victronWifiClient.setTimeout(kSocketTimeoutSec);
+  g_victronMqtt.setSocketTimeout(kSocketTimeoutSec);
   g_victronMqtt.setServer(host.c_str(), 1883);
   g_victronMqtt.setCallback(on_victron_message);
   g_victronMqtt.setBufferSize(512);
@@ -159,12 +192,12 @@ bool ensure_connected(void) {
     Serial.println(host);
   }
   subscribe_topics();
+  g_fullRepublishSent = false;
+  send_keepalive();
   return true;
 }
 
-}  // namespace
-
-void victron_gx_mqtt_begin(void) {
+void reset_state(void) {
   g_raw = VictronRawInputs{};
   for (int i = 0; i < 3; i++) {
     g_grid_phase_w[i] = 0.0f;
@@ -177,24 +210,35 @@ void victron_gx_mqtt_begin(void) {
   if (g_victronMqtt.connected()) g_victronMqtt.disconnect();
 }
 
-void victron_gx_mqtt_reconnect(void) {
-  if (g_victronMqtt.connected()) g_victronMqtt.disconnect();
-  g_lastConnectAttemptMs = 0;
-  g_loggedConnected = false;
-  g_raw = VictronRawInputs{};
+void victron_task(void *arg) {
+  (void)arg;
+  for (;;) {
+    if (g_resetRequested.exchange(false)) {
+      reset_state();
+    }
+    if (!victron_active()) {
+      if (g_victronMqtt.connected()) g_victronMqtt.disconnect();
+    } else if (ensure_connected()) {
+      g_victronMqtt.loop();
+      if (millis() - g_lastKeepaliveMs >= kKeepaliveMs) send_keepalive();
+    }
+    g_connectedCached.store(g_victronMqtt.connected());
+    vTaskDelay(kTaskIdleTicks);
+  }
 }
 
-void victron_gx_mqtt_service_tick(void) {
-  if (!victron_active()) {
-    if (g_victronMqtt.connected()) g_victronMqtt.disconnect();
-    return;
-  }
-  if (!ensure_connected()) return;
-  for (int i = 0; i < 4; i++) {
-    g_victronMqtt.loop();
-    yield();
+}  // namespace
+
+void victron_gx_mqtt_begin(void) {
+  g_resetRequested.store(true);
+  if (g_victronTask == nullptr) {
+    xTaskCreatePinnedToCore(victron_task, "victron_mqtt", kTaskStack, nullptr, kTaskPriority, &g_victronTask, 0);
   }
 }
+
+void victron_gx_mqtt_reconnect(void) { g_resetRequested.store(true); }
+
+void victron_gx_mqtt_service_tick(void) {}
 
 void victron_gx_mqtt_append_diagnostics(JsonObject doc, int linky_tail_max) {
   (void)linky_tail_max;
@@ -204,7 +248,7 @@ void victron_gx_mqtt_append_diagnostics(JsonObject doc, int linky_tail_max) {
   vx["battery_device_id"] = victron_battery_device_id;
   vx["surplus_mode"] = VictronSurplusModeWire.c_str();
   vx["grid_phases"] = victron_grid_phases;
-  vx["mqtt_connected"] = g_victronMqtt.connected();
+  vx["mqtt_connected"] = g_connectedCached.load();
   if (g_raw.have_battery) vx["battery_power_w"] = g_raw.battery_w;
   if (g_raw.have_grid) vx["grid_power_w"] = g_raw.grid_w;
   if (g_lastBatteryRxMs > 0) {
@@ -213,6 +257,9 @@ void victron_gx_mqtt_append_diagnostics(JsonObject doc, int linky_tail_max) {
   if (g_lastGridRxMs > 0) {
     vx["grid_last_rx_ms_ago"] = static_cast<int>((millis() - g_lastGridRxMs) & 0x7FFFFFFF);
   }
+#if BALANSUN_ENABLE_SOURCE_JSY_MK194
+  jsy_mk194t_append_energy_diagnostics(doc);
+#endif
 }
 
 #else /* !BALANSUN_ENABLE_SOURCE_VictronGx */

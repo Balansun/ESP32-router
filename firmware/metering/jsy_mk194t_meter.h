@@ -19,3 +19,5 @@ class JsyMk194Meter : public SerialMeterDriver {
 
 IMeterDriver *balansun_meter_instance_jsy_mk194();
 bool jsy_mk194t_poll_triac_channel(void);
+/** Frame CRC / counter-guard / integration diagnostics (also shown under VictronGx). */
+void jsy_mk194t_append_energy_diagnostics(JsonObject doc);

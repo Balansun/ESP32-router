@@ -89,3 +89,58 @@ TEST(JsyMk194Logic, RejectsInvalidFrame) {
   EXPECT_FALSE(jsy_mk194_parse_modbus_frame(nullptr, 61, rd));
   EXPECT_FALSE(jsy_mk194_parse_modbus_frame(bytes, 10, rd));
 }
+
+namespace {
+void stamp_crc(uint8_t *f) {
+  const uint16_t crc = jsy_mk194_modbus_crc16(f, 59);
+  f[59] = static_cast<uint8_t>(crc & 0xFF);
+  f[60] = static_cast<uint8_t>(crc >> 8);
+}
+}  // namespace
+
+TEST(JsyMk194Logic, Crc16MatchesKnownRequest) {
+  // Read request used by the driver: 01 03 00 48 00 0E + CRC 44 18.
+  const uint8_t req[] = {0x01, 0x03, 0x00, 0x48, 0x00, 0x0E};
+  const uint16_t crc = jsy_mk194_modbus_crc16(req, 6);
+  EXPECT_EQ(crc & 0xFF, 0x44);
+  EXPECT_EQ(crc >> 8, 0x18);
+}
+
+TEST(JsyMk194Logic, FrameValidRequiresHeaderAndCrc) {
+  uint8_t f[61] = {0x01, 0x03, 0x38};
+  f[18] = 0x10;
+  stamp_crc(f);
+  EXPECT_TRUE(jsy_mk194_frame_valid(f, 61));
+  f[18] ^= 0x01;  // single bit flip in the energy register
+  EXPECT_FALSE(jsy_mk194_frame_valid(f, 61));
+  f[18] ^= 0x01;
+  f[2] = 0x37;
+  EXPECT_FALSE(jsy_mk194_frame_valid(f, 61));
+  EXPECT_FALSE(jsy_mk194_frame_valid(f, 60));
+}
+
+TEST(JsyMk194Logic, FindsFreshFrameAfterStaleTail) {
+  uint8_t buf[100] = {};
+  // 20-byte tail of an older answer, then a complete fresh frame.
+  for (int i = 0; i < 20; i++) buf[i] = static_cast<uint8_t>(0xA0 + i);
+  uint8_t *f = buf + 20;
+  f[0] = 0x01;
+  f[1] = 0x03;
+  f[2] = 0x38;
+  f[17] = 0x2D;
+  f[18] = 0x50;  // 11600 raw = 1160 Wh
+  stamp_crc(f);
+  EXPECT_EQ(jsy_mk194_find_valid_frame(buf, 81), 20);
+  JsyMk194Reading rd;
+  ASSERT_TRUE(jsy_mk194_parse_modbus_frame(buf + 20, 61, rd));
+  EXPECT_EQ(rd.energy_import_wh, 1160);
+  EXPECT_EQ(jsy_mk194_find_valid_frame(buf, 70), -1);
+}
+
+TEST(JsyMk194Logic, HighRegisterBitDoesNotGoNegative) {
+  uint8_t f[61] = {0x01, 0x03, 0x38};
+  f[15] = 0xE1;  // energy import register with MSB set
+  JsyMk194Reading rd;
+  ASSERT_TRUE(jsy_mk194_parse_modbus_frame(f, 61, rd));
+  EXPECT_GT(rd.energy_import_wh, 0);
+}

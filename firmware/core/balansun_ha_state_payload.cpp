@@ -46,7 +46,10 @@ void balansun_append_ha_state_payload(JsonObject doc) {
   long secondYesterdayExportWh = 0;
   balansun_yesterday_daily_metrics(&houseYesterdayImportWh, &houseYesterdayExportWh,
                                    &secondYesterdayImportWh, &secondYesterdayExportWh);
-  if (balansun_source_logic_second_channel_snapshot_visible(
+  // ponytail: once CH2 has been metered, always publish its keys — HA templates fall back to 0 on a
+  // missing key, which a total_increasing sensor records as a meter reset.
+  if (g_second_channel_meter_valid_this_boot ||
+      balansun_source_logic_second_channel_snapshot_visible(
           second_voltage_v, second_active_import_w, second_active_export_w, second_current_a)) {
     doc["second_active_import_w"] = second_active_import_w;
     doc["second_active_export_w"] = second_active_export_w;

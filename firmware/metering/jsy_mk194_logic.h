@@ -28,5 +28,19 @@ struct JsyMk194Reading {
   int pva_m = 0;
 };
 
-/** Parse 61-byte Modbus RTU response (function 0x03, 14 regs @ 0x48). */
+constexpr int kJsyMk194FrameLen = 61;
+
+/** Parse 61-byte Modbus RTU response (function 0x03, 14 regs @ 0x48). No CRC check. */
 bool jsy_mk194_parse_modbus_frame(const uint8_t *bytes, int len, JsyMk194Reading &out);
+
+/** Modbus RTU CRC16 (poly 0xA001, init 0xFFFF). */
+uint16_t jsy_mk194_modbus_crc16(const uint8_t *bytes, int len);
+
+/** True when bytes hold a complete response: header 01 03 38 and matching CRC (low byte first). */
+bool jsy_mk194_frame_valid(const uint8_t *bytes, int len);
+
+/**
+ * Scan buf for the last valid 61-byte response (late answers can leave a stale or
+ * partial frame ahead of the fresh one). Returns offset or -1.
+ */
+int jsy_mk194_find_valid_frame(const uint8_t *buf, int len);

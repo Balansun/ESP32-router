@@ -28,6 +28,7 @@
 #include "tempo_rte_logic.h"
 #include "balansun_forward.h"
 #include "balansun_daily_energy_logic.h"
+#include "balansun_energy_counter_logic.h"
 #include "metering/intraday_day_nvs.h"
 #include "balansun_triac_isr.h"
 #include "balansun_pub.h"
@@ -255,9 +256,6 @@ void balansun_loop(void) {
   if (balansun_active_source_get() == SourceId::Pmqtt) {
     pmqtt_mqtt_service_tick();
   }
-  if (balansun_active_source_get() == SourceId::VictronGx) {
-    victron_gx_mqtt_service_tick();
-  }
 
   if (tps - previousHistoryMillis >= 300000) {
     previousHistoryMillis = tps;
@@ -416,6 +414,37 @@ void balansun_init_action_gpios(void) {
   }
 }
 
+namespace {
+portMUX_TYPE s_ch2IntegMux = portMUX_INITIALIZER_UNLOCKED;
+double s_ch2IntegImportWh = 0;
+double s_ch2IntegExportWh = 0;
+bool s_ch2IntegActive = false;
+}  // namespace
+
+void balansun_ch2_integrate(int import_w, int export_w, unsigned long dt_ms) {
+  portENTER_CRITICAL(&s_ch2IntegMux);
+  s_ch2IntegActive = true;
+  balansun_energy_integrate_wh(s_ch2IntegImportWh, import_w, dt_ms);
+  balansun_energy_integrate_wh(s_ch2IntegExportWh, export_w, dt_ms);
+  portEXIT_CRITICAL(&s_ch2IntegMux);
+}
+
+void balansun_ch2_integrated_get(double &import_wh, double &export_wh) {
+  portENTER_CRITICAL(&s_ch2IntegMux);
+  import_wh = s_ch2IntegImportWh;
+  export_wh = s_ch2IntegExportWh;
+  portEXIT_CRITICAL(&s_ch2IntegMux);
+}
+
+void balansun_ch2_integrated_set(double import_wh, double export_wh) {
+  portENTER_CRITICAL(&s_ch2IntegMux);
+  s_ch2IntegImportWh = import_wh < 0 ? 0 : import_wh;
+  s_ch2IntegExportWh = export_wh < 0 ? 0 : export_wh;
+  portEXIT_CRITICAL(&s_ch2IntegMux);
+}
+
+bool balansun_ch2_integration_active(void) { return s_ch2IntegActive; }
+
 void balansun_daily_energy_reset_day_floors(void) {
   g_day_floor_house_import_wh = 0;
   g_day_floor_house_export_wh = 0;
@@ -437,19 +466,35 @@ void balansun_daily_energy_tick(void) {
                                                           EAI_M_J0,
                                                           g_day_floor_house_export_wh);
     if (!defer_ch2_tick) {
-      second_day_energy_import_wh = balansun_daily_energy_wh(static_cast<long>(second_energy_import_wh),
-                                                             EAS_T_J0,
-                                                             g_day_floor_second_import_wh);
-      second_day_energy_export_wh = balansun_daily_energy_wh(static_cast<long>(second_energy_export_wh),
-                                                             EAI_T_J0,
-                                                             g_day_floor_second_export_wh);
+      const long regImport = balansun_daily_energy_wh(static_cast<long>(second_energy_import_wh), EAS_T_J0,
+                                                      g_day_floor_second_import_wh);
+      const long regExport = balansun_daily_energy_wh(static_cast<long>(second_energy_export_wh), EAI_T_J0,
+                                                      g_day_floor_second_export_wh);
+      if (balansun_ch2_integration_active()) {
+        // ponytail: JSY energy register under-counts / steps under triac load; CH2 power is reliable.
+        double integImport = 0;
+        double integExport = 0;
+        balansun_ch2_integrated_get(integImport, integExport);
+        second_day_energy_import_wh = balansun_energy_day_monotonic_wh(
+            static_cast<long>(second_day_energy_import_wh), regImport, integImport);
+        second_day_energy_export_wh = balansun_energy_day_monotonic_wh(
+            static_cast<long>(second_day_energy_export_wh), regExport, integExport);
+      } else {
+        second_day_energy_import_wh = regImport;
+        second_day_energy_export_wh = regExport;
+      }
     }
     if (!currentDateStr.empty()) {
+      double integImport = 0;
+      double integExport = 0;
+      balansun_ch2_integrated_get(integImport, integExport);
       intraday_day_nvs_maybe_save(currentDateStr.c_str(),
                                   static_cast<long>(house_day_energy_import_wh),
                                   static_cast<long>(house_day_energy_export_wh),
                                   static_cast<long>(second_day_energy_import_wh),
-                                  static_cast<long>(second_day_energy_export_wh));
+                                  static_cast<long>(second_day_energy_export_wh),
+                                  static_cast<long>(integImport),
+                                  static_cast<long>(integExport));
     }
     return;
   }

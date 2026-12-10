@@ -78,8 +78,8 @@ void balansun_source_run_poll_cycle(unsigned long pollBackoffMs) {
   row->poll();
 #if BALANSUN_ENABLE_SOURCE_JSY_MK194 && BALANSUN_ENABLE_SOURCE_VictronGx
   // ponytail: VictronGx drives house surplus; local JSY still meters triac CH2.
+  // Day energy is ticked on core 1 only (2 s timer, same thread as the midnight rollover).
   if (g_active_source == SourceId::VictronGx && jsy_mk194t_poll_triac_channel()) {
-    balansun_daily_energy_tick();
     BalansunPublishFromGlobals();
   }
 #endif

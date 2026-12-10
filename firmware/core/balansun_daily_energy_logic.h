@@ -27,6 +27,12 @@ inline bool balansun_daily_energy_is_rollover(long cumulative_wh, long j0_anchor
 
 void balansun_daily_energy_reset_day_floors(void);
 
+/** CH2 power integration (fed by the JSY poll on core 0; read/reset on core 1). */
+void balansun_ch2_integrate(int import_w, int export_w, unsigned long dt_ms);
+void balansun_ch2_integrated_get(double &import_wh, double &export_wh);
+void balansun_ch2_integrated_set(double import_wh, double export_wh);
+bool balansun_ch2_integration_active(void);
+
 inline long balansun_daily_energy_wh(long cumulative_wh, long &j0_anchor_wh, long &day_floor_wh) {
   if (cumulative_wh <= 0) {
     // ponytail: ignore pre-poll zeros — must not reset a loaded EEPROM anchor to 0.

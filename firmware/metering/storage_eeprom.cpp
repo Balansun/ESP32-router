@@ -611,8 +611,13 @@ void eepromLoadMorningDayEnergy(void) {
   long restored_h1e = 0;
   long restored_ch2i = 0;
   long restored_ch2e = 0;
+  long restored_ch2ii = 0;
+  long restored_ch2ie = 0;
   if (intraday_day_nvs_load(currentDateStr.c_str(), &restored_h1i, &restored_h1e, &restored_ch2i,
-                            &restored_ch2e)) {
+                            &restored_ch2e, &restored_ch2ii, &restored_ch2ie)) {
+    // Seed integration from the published day value so it never lags it (and older NVS has no ch2ii).
+    balansun_ch2_integrated_set(static_cast<double>(restored_ch2ii > restored_ch2i ? restored_ch2ii : restored_ch2i),
+                                static_cast<double>(restored_ch2ie > restored_ch2e ? restored_ch2ie : restored_ch2e));
     g_day_floor_house_import_wh = restored_h1i;
     g_day_floor_house_export_wh = restored_h1e;
     g_day_floor_second_import_wh = restored_ch2i;
@@ -644,14 +649,14 @@ void balansun_on_clock_tick() {
     int minute = String(minuteBuf).toInt();
     wall_clock_decihours = hour * 100 + minute * 10 / 6;
     if (!currentDateStr.equals(dayBuf)) {  // Midnight rollover
-      if (meter_reading_valid && !currentDateStr.empty()) {      // Valid energy data received
-        bool ch2_fresh = true;
-#if BALANSUN_ENABLE_SOURCE_JSY_MK194 && BALANSUN_ENABLE_SOURCE_VictronGx
-        if (balansun_active_source_get() == SourceId::VictronGx) {
-          ch2_fresh = jsy_mk194t_poll_triac_channel();
-        }
-#endif
-        if (ch2_fresh) {
+      if (!currentDateStr.empty() && !meter_reading_valid) {
+        // ponytail: retry on a later tick — advancing the date without persisting lost the day's slot
+        // and left a stale EEPROM date that later triggered a bogus mid-day rollover after reboot.
+        return;
+      }
+      if (!currentDateStr.empty()) {
+        // ponytail: no Serial2 poll from core 1 here — it raced the core 0 JSY poll and usually failed,
+        // which skipped the rollover. Use the last values polled by the metering task.
         const int cap = history_days_capacity();
         idxPromDuJour = (idxPromDuJour + 1 + cap) % cap;
         // Persist complete CH1/CH2 day metrics in ring slot.
@@ -660,19 +665,24 @@ void balansun_on_clock_tick() {
         const long ch2Import = long(second_day_energy_import_wh);
         const long ch2Export = long(second_day_energy_export_wh);
         history_write_slot(idxPromDuJour, ch1Import, ch1Export, ch2Import, ch2Export);
-        EEPROM.writeULong(kEepromAdrTriacImportJ0, long(second_energy_import_wh));
-        EEPROM.writeULong(adr_E_T_injecte0, long(second_energy_export_wh));
-        EEPROM.writeULong(kEepromAdrHouseImportJ0, long(house_energy_import_wh));
-        EEPROM.writeULong(adr_E_M_injecte0, long(house_energy_export_wh));
+        // J0 = 0 when a counter has no reading yet: balansun_daily_energy_wh anchors on the first one.
+        EEPROM.writeULong(kEepromAdrTriacImportJ0, second_energy_import_wh > 0 ? long(second_energy_import_wh) : 0);
+        EEPROM.writeULong(adr_E_T_injecte0, second_energy_export_wh > 0 ? long(second_energy_export_wh) : 0);
+        EEPROM.writeULong(kEepromAdrHouseImportJ0, house_energy_import_wh > 0 ? long(house_energy_import_wh) : 0);
+        EEPROM.writeULong(adr_E_M_injecte0, house_energy_export_wh > 0 ? long(house_energy_export_wh) : 0);
         BalansunStr<BALANSUN_DATE_DDMMYYYY_MAX> dayStamp;
         dayStamp.assign(dayBuf);
         eeprom_write_str_at(adr_currentDateStr, dayStamp);
         EEPROM.writeUShort(adr_lastStockConso, idxPromDuJour);
         balansun_eeprom_commit();
+        intraday_day_nvs_clear();
         eepromLoadMorningDayEnergy();
         balansun_daily_energy_reset_day_floors();
-        intraday_day_nvs_clear();
-        }
+        balansun_ch2_integrated_set(0, 0);
+        house_day_energy_import_wh = 0;
+        house_day_energy_export_wh = 0;
+        second_day_energy_import_wh = 0;
+        second_day_energy_export_wh = 0;
       }
       currentDateStr.assign(dayBuf);
     }

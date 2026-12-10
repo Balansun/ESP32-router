@@ -6,18 +6,14 @@
 
 bool jsy_mk194_parse_modbus_frame(const uint8_t *bytes, int len, JsyMk194Reading &out) {
   if (!bytes || len != 61) return false;
-  long les_datas[14] = {0};
+  // ponytail: registers are unsigned 32-bit; signed shifts turned garbage into negative Wh.
+  int64_t les_datas[14] = {0};
   int j = 3;
   for (int i = 0; i < 14; i++) {
-    les_datas[i] = 0;
-    les_datas[i] += static_cast<long>(bytes[j]) << 24;
-    j += 1;
-    les_datas[i] += static_cast<long>(bytes[j]) << 16;
-    j += 1;
-    les_datas[i] += static_cast<long>(bytes[j]) << 8;
-    j += 1;
-    les_datas[i] += static_cast<long>(bytes[j]);
-    j += 1;
+    const uint32_t v = (static_cast<uint32_t>(bytes[j]) << 24) | (static_cast<uint32_t>(bytes[j + 1]) << 16) |
+                       (static_cast<uint32_t>(bytes[j + 2]) << 8) | static_cast<uint32_t>(bytes[j + 3]);
+    les_datas[i] = static_cast<int64_t>(v);
+    j += 4;
   }
   out.sens_1 = bytes[27];
   out.sens_2 = bytes[28];
@@ -61,6 +57,33 @@ bool jsy_mk194_parse_modbus_frame(const uint8_t *bytes, int len, JsyMk194Reading
     out.pva_m = pva2;
   }
   return true;
+}
+
+uint16_t jsy_mk194_modbus_crc16(const uint8_t *bytes, int len) {
+  uint16_t crc = 0xFFFF;
+  for (int i = 0; i < len; i++) {
+    crc ^= bytes[i];
+    for (int b = 0; b < 8; b++) {
+      crc = (crc & 1) ? static_cast<uint16_t>((crc >> 1) ^ 0xA001) : static_cast<uint16_t>(crc >> 1);
+    }
+  }
+  return crc;
+}
+
+bool jsy_mk194_frame_valid(const uint8_t *bytes, int len) {
+  if (!bytes || len < kJsyMk194FrameLen) return false;
+  if (bytes[0] != 0x01 || bytes[1] != 0x03 || bytes[2] != 0x38) return false;
+  const uint16_t crc = jsy_mk194_modbus_crc16(bytes, kJsyMk194FrameLen - 2);
+  return bytes[kJsyMk194FrameLen - 2] == static_cast<uint8_t>(crc & 0xFF) &&
+         bytes[kJsyMk194FrameLen - 1] == static_cast<uint8_t>(crc >> 8);
+}
+
+int jsy_mk194_find_valid_frame(const uint8_t *buf, int len) {
+  if (!buf) return -1;
+  for (int off = len - kJsyMk194FrameLen; off >= 0; off--) {
+    if (jsy_mk194_frame_valid(buf + off, len - off)) return off;
+  }
+  return -1;
 }
 
 #endif

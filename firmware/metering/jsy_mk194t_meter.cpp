@@ -7,11 +7,78 @@
 #if BALANSUN_ENABLE_SOURCE_JSY_MK194
 #include "jsy_mk194t_meter.h"
 
+#include "balansun_daily_energy_logic.h"
+#include "balansun_energy_counter_logic.h"
 #include "balansun_globals.h"
 #include "balansun_hw_presence.h"
 #include "jsy_mk194_logic.h"
 
+#include <Preferences.h>
 #include <esp_task_wdt.h>
+
+namespace {
+// ponytail: guard + integration state lives on core 0 (metering task) only.
+BalansunEnergyCounter g_ctr_second_import;
+BalansunEnergyCounter g_ctr_second_export;
+BalansunEnergyCounter g_ctr_house_import;
+BalansunEnergyCounter g_ctr_house_export;
+bool g_ctr_seeded = false;
+bool g_ctr_dirty = false;
+unsigned long g_ctr_last_save_ms = 0;
+unsigned long g_last_frame_ms = 0;
+uint32_t g_frames_ok = 0;
+uint32_t g_frames_rejected = 0;
+uint32_t g_frames_resynced = 0;
+long g_last_raw_second_import_wh = 0;
+constexpr const char *kCtrNs = "balansun_ectr";
+constexpr unsigned long kCtrSaveIntervalMs = 300000UL;
+constexpr unsigned long kCtrForcedSaveMinMs = 60000UL;
+
+void ctr_seed_from_nvs(void) {
+  if (g_ctr_seeded) return;
+  g_ctr_seeded = true;
+  Preferences prefs;
+  if (!prefs.begin(kCtrNs, true)) return;
+  balansun_energy_counter_seed(g_ctr_second_import, prefs.getInt("tio", 0), prefs.getInt("tip", 0));
+  balansun_energy_counter_seed(g_ctr_second_export, prefs.getInt("teo", 0), prefs.getInt("tep", 0));
+  balansun_energy_counter_seed(g_ctr_house_import, prefs.getInt("hio", 0), prefs.getInt("hip", 0));
+  balansun_energy_counter_seed(g_ctr_house_export, prefs.getInt("heo", 0), prefs.getInt("hep", 0));
+  prefs.end();
+}
+
+void ctr_save_if_due(bool force) {
+  const unsigned long now = millis();
+  if (!g_ctr_dirty) return;
+  const unsigned long since = now - g_ctr_last_save_ms;
+  // Forced (rebase) saves are rate-limited too, so a flapping meter cannot hammer NVS.
+  if (since < (force ? kCtrForcedSaveMinMs : kCtrSaveIntervalMs) && g_ctr_last_save_ms != 0) return;
+  Preferences prefs;
+  if (!prefs.begin(kCtrNs, false)) return;
+  prefs.putInt("tio", g_ctr_second_import.offset_wh);
+  prefs.putInt("tip", g_ctr_second_import.published_wh);
+  prefs.putInt("teo", g_ctr_second_export.offset_wh);
+  prefs.putInt("tep", g_ctr_second_export.published_wh);
+  prefs.putInt("hio", g_ctr_house_import.offset_wh);
+  prefs.putInt("hip", g_ctr_house_import.published_wh);
+  prefs.putInt("heo", g_ctr_house_export.offset_wh);
+  prefs.putInt("hep", g_ctr_house_export.published_wh);
+  prefs.end();
+  g_ctr_dirty = false;
+  g_ctr_last_save_ms = now;
+}
+
+long ctr_feed(BalansunEnergyCounter &c, long raw_wh, bool &force_save) {
+  const long before = c.published_wh;
+  bool rebased = false;
+  const long out = balansun_energy_counter_update(c, raw_wh, &rebased);
+  if (rebased) {
+    force_save = true;
+    Serial.printf("JSY energy step held: raw %ld -> published %ld (offset %ld)\n", raw_wh, out, c.offset_wh);
+  }
+  if (out != before) g_ctr_dirty = true;
+  return out;
+}
+}  // namespace
 
 static void appendUxiWaveformDiagnostics(JsonObject doc) {
   JsonObject wf = doc["uxi_waveform"].to<JsonObject>();
@@ -55,13 +122,20 @@ static bool jsy_mk194t_uart_ready(void) {
 }
 
 static void apply_jsy_reading(const JsyMk194Reading &rd, bool apply_house) {
+  ctr_seed_from_nvs();
+  bool force_save = false;
+  const unsigned long now = millis();
+  const unsigned long dt = g_last_frame_ms ? (now - g_last_frame_ms) : 0;
+  g_last_frame_ms = now;
+  balansun_ch2_integrate(rd.second_active_import_w, rd.second_active_export_w, dt);
+  g_last_raw_second_import_wh = rd.energy_import_wh;
   Sens_1 = rd.sens_1;
   Sens_2 = rd.sens_2;
   second_voltage_v = rd.voltage_second_v;
   second_current_a = rd.current_second_a;
-  second_energy_import_wh = rd.energy_import_wh;
+  second_energy_import_wh = ctr_feed(g_ctr_second_import, rd.energy_import_wh, force_save);
   second_power_factor = rd.pf_second;
-  second_energy_export_wh = rd.energy_export_wh;
+  second_energy_export_wh = ctr_feed(g_ctr_second_export, rd.energy_export_wh, force_save);
   mains_frequency_hz = rd.frequence_hz;
   second_active_import_w = rd.second_active_import_w;
   second_active_export_w = rd.second_active_export_w;
@@ -70,15 +144,16 @@ static void apply_jsy_reading(const JsyMk194Reading &rd, bool apply_house) {
   if (apply_house) {
     house_voltage_v = rd.voltage_house_v;
     house_current_a = rd.current_house_a;
-    house_energy_import_wh = rd.house_energy_import_wh_wh;
+    house_energy_import_wh = ctr_feed(g_ctr_house_import, rd.house_energy_import_wh_wh, force_save);
     house_power_factor = rd.pf_house;
-    house_energy_export_wh = rd.house_energy_export_wh_wh;
+    house_energy_export_wh = ctr_feed(g_ctr_house_export, rd.house_energy_export_wh_wh, force_save);
     house_active_import_w = rd.house_active_import_w;
     house_active_export_w = rd.house_active_export_w;
     house_apparent_import_va = rd.pva_m;
     house_apparent_export_va = (rd.sens_2 > 0) ? rd.pva_m : 0;
   }
   meter_reading_valid = true;
+  ctr_save_if_due(force_save);
   esp_task_wdt_reset();
   if (cptLEDyellow > 30) {
     cptLEDyellow = 4;
@@ -100,8 +175,10 @@ static bool jsy_mk194t_poll_modbus(bool apply_house) {
     Serial2.write(msg_send[i]);
   }
 
+  // Pipelined: this request's answer is read on the next poll. Take the newest CRC-valid frame
+  // in the buffer so a late/partial answer can never be decoded shifted.
+  constexpr int kJsyMaxRxBytes = 128;
   int a = 0;
-  constexpr int kJsyMaxRxBytes = 64;
   while (Serial2.available() && a < kJsyMaxRxBytes) {
     ByteArray[a] = Serial2.read();
     a++;
@@ -111,12 +188,17 @@ static bool jsy_mk194t_poll_modbus(bool apply_house) {
   }
 
   bool frame_ok = false;
-  if (a == 61) {
+  const int off = jsy_mk194_find_valid_frame(ByteArray, a);
+  if (off >= 0) {
     JsyMk194Reading rd;
-    if (jsy_mk194_parse_modbus_frame(ByteArray, a, rd)) {
+    if (jsy_mk194_parse_modbus_frame(ByteArray + off, kJsyMk194FrameLen, rd)) {
       frame_ok = true;
+      g_frames_ok++;
+      if (off > 0 || a != kJsyMk194FrameLen) g_frames_resynced++;
       apply_jsy_reading(rd, apply_house);
     }
+  } else if (a > 0) {
+    g_frames_rejected++;
   }
   balansun_hw_presence_on_jsy_poll(true, frame_ok);
   if (frame_ok) {
@@ -132,6 +214,25 @@ bool JsyMk194Meter::pollTriacChannelOnly() { return jsy_mk194t_poll_modbus(false
 void JsyMk194Meter::appendDiagnostics(JsonObject doc, int linky_tail_max) {
   (void)linky_tail_max;
   appendUxiWaveformDiagnostics(doc);
+  jsy_mk194t_append_energy_diagnostics(doc);
+}
+
+void jsy_mk194t_append_energy_diagnostics(JsonObject doc) {
+  JsonObject j = doc["jsy_frames"].to<JsonObject>();
+  j["ok"] = g_frames_ok;
+  j["rejected_crc"] = g_frames_rejected;
+  j["resynced"] = g_frames_resynced;
+  JsonObject c = j["second_import"].to<JsonObject>();
+  c["raw_wh"] = g_last_raw_second_import_wh;
+  c["published_wh"] = g_ctr_second_import.published_wh;
+  c["offset_wh"] = g_ctr_second_import.offset_wh;
+  c["held_frames"] = g_ctr_second_import.held_frames;
+  c["rebases"] = g_ctr_second_import.rebases;
+  double integImportWh = 0;
+  double integExportWh = 0;
+  balansun_ch2_integrated_get(integImportWh, integExportWh);
+  j["second_day_integrated_import_wh"] = static_cast<long>(integImportWh);
+  j["second_day_integrated_export_wh"] = static_cast<long>(integExportWh);
 }
 
 IMeterDriver *balansun_meter_instance_jsy_mk194() {

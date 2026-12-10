@@ -39,7 +39,9 @@ static unsigned long g_lastMqttFailLogMs = 0;
 static bool g_mqttHaLoggedConnected = false;
 
 namespace {
-constexpr uint32_t kMqttRoutineSocketTimeoutMs = 2500;
+// ponytail: arduino-esp32 2.x WiFiClient::setTimeout() takes SECONDS (2500 blocked core 1 for ~41 min).
+constexpr uint32_t kMqttRoutineSocketTimeoutSec = 2;
+constexpr uint32_t kMqttTestSocketTimeoutSec = 8;
 constexpr unsigned long kMqttConnectBackoffMs = 5000UL;
 constexpr unsigned long kMqttFailLogIntervalMs = 30000UL;
 
@@ -134,7 +136,8 @@ static bool mqttEnsureConnected() {
     return false;
   }
   g_lastMqttConnectAttemptMs = now;
-  MqttClient.setTimeout(kMqttRoutineSocketTimeoutMs);
+  MqttClient.setTimeout(kMqttRoutineSocketTimeoutSec);
+  clientMQTT.setSocketTimeout(kMqttRoutineSocketTimeoutSec);
   clientMQTT.setServer(host.c_str(), MQTTPort);
   clientMQTT.setCallback(callback);
   const String willTopic = mqttAvailabilityTopic();
@@ -228,7 +231,8 @@ bool ApiMqttTestConnection(const String &host, uint16_t port, const String &user
     clientMQTT.publish(mqttAvailabilityTopic().c_str(), "offline", true);
     clientMQTT.disconnect();
   }
-  MqttClient.setTimeout(8000);
+  MqttClient.setTimeout(kMqttTestSocketTimeoutSec);
+  clientMQTT.setSocketTimeout(kMqttTestSocketTimeoutSec);
   clientMQTT.setServer(host.c_str(), port);
   String willTopic = String(MQTTPrefix) + "/" + deviceName + "/availability";
   const bool ok =
