@@ -102,3 +102,19 @@ TEST(BalansunEnergyIntegrate, day_monotonic_never_drops) {
   day = balansun_energy_day_monotonic_wh(day, 1150, 5990.0);
   EXPECT_EQ(day, 6000);
 }
+
+TEST(BalansunEnergyCounter, long_gap_allows_proportional_rise) {
+  BalansunEnergyCounter c;
+  balansun_energy_counter_update(c, 1000);
+  // 12 min gap at 3 kW = +600 Wh: accepted, not rebased away.
+  EXPECT_EQ(balansun_energy_counter_update(c, 1600, nullptr, 12UL * 60UL * 1000UL), 1600);
+  // Same rise 1 s after: still implausible, held.
+  EXPECT_EQ(balansun_energy_counter_update(c, 2400, nullptr, 1000), 1600);
+}
+
+TEST(BalansunEnergyCounter, boot_accepts_higher_meter) {
+  BalansunEnergyCounter c;
+  balansun_energy_counter_seed(c, 0, 1000);
+  EXPECT_EQ(balansun_energy_counter_update(c, 41000), 41000);
+  EXPECT_EQ(c.offset_wh, 0);
+}

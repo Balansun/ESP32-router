@@ -494,7 +494,9 @@ void balansun_daily_energy_tick(void) {
                                   static_cast<long>(second_day_energy_import_wh),
                                   static_cast<long>(second_day_energy_export_wh),
                                   static_cast<long>(integImport),
-                                  static_cast<long>(integExport));
+                                  static_cast<long>(integExport),
+                                  g_day_floor_second_import_wh,
+                                  g_day_floor_second_export_wh);
     }
     return;
   }
@@ -512,8 +514,8 @@ void balansun_daily_energy_tick(void) {
 void time_sync_notification(struct timeval *tv) {
   (void)tv;
   Serial.println(F("Time synchronization event"));
+  // Runs on the SNTP task: only flag the sync; the loop's clock timers perform the rollover tick.
   time_sync_valid = true;
-  balansun_on_clock_tick();
 }
 
 void balansun_poll_temperature(void) { balansun_temperature_poll(); }

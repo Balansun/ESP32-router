@@ -24,6 +24,7 @@ struct BalansunEnergyCounter {
 
 constexpr long kEnergyCounterBackTolWh = 2;      // tiny jitter tolerated without holding
 constexpr long kEnergyCounterMaxStepWh = 500;    // max plausible rise between two frames (~1 s apart)
+constexpr long kEnergyCounterMaxPowerW = 15000;  // plausible ceiling used to scale the step with elapsed time
 constexpr uint8_t kEnergyCounterConfirmFrames = 3;
 
 /** Seed from persisted state at boot (published value survives JSY or ESP restarts). */
@@ -33,8 +34,18 @@ inline void balansun_energy_counter_seed(BalansunEnergyCounter &c, long offset_w
   c.published_wh = published_wh > 0 ? published_wh : 0;
 }
 
-/** Feed one raw reading; returns the monotonic published value. Sets *rebased when offset moved. */
-inline long balansun_energy_counter_update(BalansunEnergyCounter &c, long raw_wh, bool *rebased = nullptr) {
+/** Max plausible rise for a gap of dt_ms since the previous valid frame. */
+inline long balansun_energy_counter_max_step_wh(unsigned long dt_ms) {
+  return kEnergyCounterMaxStepWh +
+         static_cast<long>(static_cast<double>(dt_ms) * kEnergyCounterMaxPowerW / 3600000.0);
+}
+
+/**
+ * Feed one raw reading; returns the monotonic published value. Sets *rebased when offset moved.
+ * dt_ms = time since the previous valid frame (a long gap allows a proportionally larger rise).
+ */
+inline long balansun_energy_counter_update(BalansunEnergyCounter &c, long raw_wh, bool *rebased = nullptr,
+                                           unsigned long dt_ms = 0) {
   if (rebased) *rebased = false;
   if (raw_wh < 0) {
     c.held_frames++;
@@ -45,8 +56,8 @@ inline long balansun_energy_counter_update(BalansunEnergyCounter &c, long raw_wh
     c.last_raw_wh = raw_wh;
     const long candidate = raw_wh + c.offset_wh;
     // Boot: if the meter restarted (or offset was lost) while we were off, continue from persisted value.
-    if (c.published_wh > 0 && (candidate < c.published_wh - kEnergyCounterBackTolWh ||
-                               candidate > c.published_wh + 50L * kEnergyCounterMaxStepWh)) {
+    // Only downward: a higher meter (JSY swap, restore) is real energy and is accepted as is.
+    if (c.published_wh > 0 && candidate < c.published_wh - kEnergyCounterBackTolWh) {
       c.offset_wh = c.published_wh - raw_wh;
       c.rebases++;
       if (rebased) *rebased = true;
@@ -55,8 +66,9 @@ inline long balansun_energy_counter_update(BalansunEnergyCounter &c, long raw_wh
     }
     return c.published_wh;
   }
+  const long max_step = balansun_energy_counter_max_step_wh(dt_ms);
   const long delta = raw_wh - c.last_raw_wh;
-  if (delta >= -kEnergyCounterBackTolWh && delta <= kEnergyCounterMaxStepWh) {
+  if (delta >= -kEnergyCounterBackTolWh && delta <= max_step) {
     c.pending = 0;
     if (delta > 0) c.last_raw_wh = raw_wh;
     const long candidate = c.last_raw_wh + c.offset_wh;

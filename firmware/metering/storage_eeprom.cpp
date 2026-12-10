@@ -613,15 +613,19 @@ void eepromLoadMorningDayEnergy(void) {
   long restored_ch2e = 0;
   long restored_ch2ii = 0;
   long restored_ch2ie = 0;
+  long restored_ch2fi = 0;
+  long restored_ch2fe = 0;
   if (intraday_day_nvs_load(currentDateStr.c_str(), &restored_h1i, &restored_h1e, &restored_ch2i,
-                            &restored_ch2e, &restored_ch2ii, &restored_ch2ie)) {
+                            &restored_ch2e, &restored_ch2ii, &restored_ch2ie, &restored_ch2fi,
+                            &restored_ch2fe)) {
     // Seed integration from the published day value so it never lags it (and older NVS has no ch2ii).
     balansun_ch2_integrated_set(static_cast<double>(restored_ch2ii > restored_ch2i ? restored_ch2ii : restored_ch2i),
                                 static_cast<double>(restored_ch2ie > restored_ch2e ? restored_ch2ie : restored_ch2e));
     g_day_floor_house_import_wh = restored_h1i;
     g_day_floor_house_export_wh = restored_h1e;
-    g_day_floor_second_import_wh = restored_ch2i;
-    g_day_floor_second_export_wh = restored_ch2e;
+    // Register floors come from their own keys; ch2i/ch2e are the published (maybe integrated) values.
+    g_day_floor_second_import_wh = restored_ch2fi;
+    g_day_floor_second_export_wh = restored_ch2fe;
     house_day_energy_import_wh = restored_h1i;
     house_day_energy_export_wh = restored_h1e;
     second_day_energy_import_wh = restored_ch2i;

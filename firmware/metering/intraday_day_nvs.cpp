@@ -12,9 +12,13 @@ constexpr const char *kKeyCh2I = "ch2i";
 constexpr const char *kKeyCh2E = "ch2e";
 constexpr const char *kKeyCh2II = "ch2ii";
 constexpr const char *kKeyCh2IE = "ch2ie";
+// Register-based CH2 floors (ch2i/ch2e hold the published day value, possibly integration-based).
+constexpr const char *kKeyCh2FI = "ch2fi";
+constexpr const char *kKeyCh2FE = "ch2fe";
 
 unsigned long g_last_save_ms = 0;
 long g_last_saved_max = 0;
+long g_last_saved_sig = 0;
 
 bool date_matches_stored(Preferences &prefs, const char *ddmmyyyy) {
   if (!ddmmyyyy || !ddmmyyyy[0]) return false;
@@ -30,6 +34,7 @@ void intraday_day_nvs_clear(void) {
   prefs.end();
   g_last_save_ms = 0;
   g_last_saved_max = 0;
+  g_last_saved_sig = 0;
 }
 
 bool intraday_day_nvs_load(const char *ddmmyyyy,
@@ -38,7 +43,9 @@ bool intraday_day_nvs_load(const char *ddmmyyyy,
                            long *second_import_wh,
                            long *second_export_wh,
                            long *second_integ_import_wh,
-                           long *second_integ_export_wh) {
+                           long *second_integ_export_wh,
+                           long *second_floor_import_wh,
+                           long *second_floor_export_wh) {
   if (!house_import_wh || !house_export_wh || !second_import_wh || !second_export_wh) {
     return false;
   }
@@ -48,6 +55,8 @@ bool intraday_day_nvs_load(const char *ddmmyyyy,
   *second_export_wh = 0;
   if (second_integ_import_wh) *second_integ_import_wh = 0;
   if (second_integ_export_wh) *second_integ_export_wh = 0;
+  if (second_floor_import_wh) *second_floor_import_wh = 0;
+  if (second_floor_export_wh) *second_floor_export_wh = 0;
   Preferences prefs;
   if (!prefs.begin(kNs, true)) return false;
   if (!date_matches_stored(prefs, ddmmyyyy)) {
@@ -60,6 +69,13 @@ bool intraday_day_nvs_load(const char *ddmmyyyy,
   *second_export_wh = static_cast<long>(prefs.getUInt(kKeyCh2E, 0));
   if (second_integ_import_wh) *second_integ_import_wh = static_cast<long>(prefs.getUInt(kKeyCh2II, 0));
   if (second_integ_export_wh) *second_integ_export_wh = static_cast<long>(prefs.getUInt(kKeyCh2IE, 0));
+  // Older records have no floor keys: their ch2i/ch2e were register-based already.
+  if (second_floor_import_wh) {
+    *second_floor_import_wh = static_cast<long>(prefs.getUInt(kKeyCh2FI, static_cast<uint32_t>(*second_import_wh)));
+  }
+  if (second_floor_export_wh) {
+    *second_floor_export_wh = static_cast<long>(prefs.getUInt(kKeyCh2FE, static_cast<uint32_t>(*second_export_wh)));
+  }
   prefs.end();
   return true;
 }
@@ -70,7 +86,9 @@ void intraday_day_nvs_maybe_save(const char *ddmmyyyy,
                                  long second_import_wh,
                                  long second_export_wh,
                                  long second_integ_import_wh,
-                                 long second_integ_export_wh) {
+                                 long second_integ_export_wh,
+                                 long second_floor_import_wh,
+                                 long second_floor_export_wh) {
   if (!ddmmyyyy || !ddmmyyyy[0]) return;
   if (house_import_wh < 0) house_import_wh = 0;
   if (house_export_wh < 0) house_export_wh = 0;
@@ -78,6 +96,8 @@ void intraday_day_nvs_maybe_save(const char *ddmmyyyy,
   if (second_export_wh < 0) second_export_wh = 0;
   if (second_integ_import_wh < 0) second_integ_import_wh = 0;
   if (second_integ_export_wh < 0) second_integ_export_wh = 0;
+  if (second_floor_import_wh < 0) second_floor_import_wh = 0;
+  if (second_floor_export_wh < 0) second_floor_export_wh = 0;
   const long peak = house_import_wh;
   const long peak2 = house_export_wh;
   const long peak3 = second_import_wh;
@@ -94,7 +114,11 @@ void intraday_day_nvs_maybe_save(const char *ddmmyyyy,
   const bool debounce_ok = (now - g_last_save_ms) >= 300000UL;
   const bool big_jump = (max_wh - g_last_saved_max) >= 200L;
   // ponytail: old guard saved on every +1 Wh (NVS write every ~2 s while routing, stalling both cores).
-  if (!big_jump && !(debounce_ok && max_wh != g_last_saved_max)) return;
+  // Signature over every value, so a change in a non-largest counter (e.g. house at night) still saves.
+  const long sig = house_import_wh + house_export_wh + second_import_wh + second_export_wh +
+                   second_integ_import_wh + second_integ_export_wh + second_floor_import_wh +
+                   second_floor_export_wh;
+  if (!big_jump && !(debounce_ok && sig != g_last_saved_sig)) return;
 
   Preferences prefs;
   if (!prefs.begin(kNs, false)) return;
@@ -105,7 +129,10 @@ void intraday_day_nvs_maybe_save(const char *ddmmyyyy,
   prefs.putUInt(kKeyCh2E, static_cast<uint32_t>(second_export_wh));
   prefs.putUInt(kKeyCh2II, static_cast<uint32_t>(second_integ_import_wh));
   prefs.putUInt(kKeyCh2IE, static_cast<uint32_t>(second_integ_export_wh));
+  prefs.putUInt(kKeyCh2FI, static_cast<uint32_t>(second_floor_import_wh));
+  prefs.putUInt(kKeyCh2FE, static_cast<uint32_t>(second_floor_export_wh));
   prefs.end();
   g_last_save_ms = now;
   g_last_saved_max = max_wh;
+  g_last_saved_sig = sig;
 }

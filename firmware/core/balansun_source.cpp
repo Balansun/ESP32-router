@@ -15,6 +15,7 @@
 #include "balansun_pub.h"
 #include "api_util.h"
 #include <ArduinoJson.h>
+#include "../metering/victron_gx_mqtt.h"
 
 #if BALANSUN_ENABLE_SOURCE_JSY_MK333
 #include "jsy_mk333_meter.h"
@@ -115,6 +116,12 @@ BalansunSourceHealthPollState balansun_source_health_poll_state_now(void) {
   }
   st.poll_period_ms = poll_period_ms;
   st.error_streak = g_source_error_streak;
+  // VictronGx: the poll cycle touches last_metering_task_ms even when the GX is silent, so use the
+  // MQTT data age; stale data scores as a failed poll so regulation sees the source as stale.
+  if (st.active_source == SourceId::VictronGx && victron_gx_mqtt_data_stale()) {
+    st.last_poll_ms_ago = victron_gx_mqtt_data_age_ms();
+    st.time_sync_valid = false;
+  }
   return st;
 }
 

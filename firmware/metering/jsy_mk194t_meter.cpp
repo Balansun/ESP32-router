@@ -37,13 +37,31 @@ constexpr unsigned long kCtrForcedSaveMinMs = 60000UL;
 void ctr_seed_from_nvs(void) {
   if (g_ctr_seeded) return;
   g_ctr_seeded = true;
+  // First boot with the guard (no NVS yet): seed from the last cumulative the previous firmware
+  // published (morning J0 + today's floor) so HA never sees the total drop on upgrade.
+  long tip = EAS_T_J0 + g_day_floor_second_import_wh;
+  long tep = EAI_T_J0 + g_day_floor_second_export_wh;
+  long hip = EAS_M_J0 + g_day_floor_house_import_wh;
+  long hep = EAI_M_J0 + g_day_floor_house_export_wh;
+  long tio = 0, teo = 0, hio = 0, heo = 0;
   Preferences prefs;
-  if (!prefs.begin(kCtrNs, true)) return;
-  balansun_energy_counter_seed(g_ctr_second_import, prefs.getInt("tio", 0), prefs.getInt("tip", 0));
-  balansun_energy_counter_seed(g_ctr_second_export, prefs.getInt("teo", 0), prefs.getInt("tep", 0));
-  balansun_energy_counter_seed(g_ctr_house_import, prefs.getInt("hio", 0), prefs.getInt("hip", 0));
-  balansun_energy_counter_seed(g_ctr_house_export, prefs.getInt("heo", 0), prefs.getInt("hep", 0));
-  prefs.end();
+  if (prefs.begin(kCtrNs, true)) {
+    if (prefs.isKey("tip")) {
+      tio = prefs.getInt("tio", 0);
+      tip = prefs.getInt("tip", 0);
+      teo = prefs.getInt("teo", 0);
+      tep = prefs.getInt("tep", 0);
+      hio = prefs.getInt("hio", 0);
+      hip = prefs.getInt("hip", 0);
+      heo = prefs.getInt("heo", 0);
+      hep = prefs.getInt("hep", 0);
+    }
+    prefs.end();
+  }
+  balansun_energy_counter_seed(g_ctr_second_import, tio, tip);
+  balansun_energy_counter_seed(g_ctr_second_export, teo, tep);
+  balansun_energy_counter_seed(g_ctr_house_import, hio, hip);
+  balansun_energy_counter_seed(g_ctr_house_export, heo, hep);
 }
 
 void ctr_save_if_due(bool force) {
@@ -67,10 +85,10 @@ void ctr_save_if_due(bool force) {
   g_ctr_last_save_ms = now;
 }
 
-long ctr_feed(BalansunEnergyCounter &c, long raw_wh, bool &force_save) {
+long ctr_feed(BalansunEnergyCounter &c, long raw_wh, bool &force_save, unsigned long dt_ms) {
   const long before = c.published_wh;
   bool rebased = false;
-  const long out = balansun_energy_counter_update(c, raw_wh, &rebased);
+  const long out = balansun_energy_counter_update(c, raw_wh, &rebased, dt_ms);
   if (rebased) {
     force_save = true;
     Serial.printf("JSY energy step held: raw %ld -> published %ld (offset %ld)\n", raw_wh, out, c.offset_wh);
@@ -133,9 +151,9 @@ static void apply_jsy_reading(const JsyMk194Reading &rd, bool apply_house) {
   Sens_2 = rd.sens_2;
   second_voltage_v = rd.voltage_second_v;
   second_current_a = rd.current_second_a;
-  second_energy_import_wh = ctr_feed(g_ctr_second_import, rd.energy_import_wh, force_save);
+  second_energy_import_wh = ctr_feed(g_ctr_second_import, rd.energy_import_wh, force_save, dt);
   second_power_factor = rd.pf_second;
-  second_energy_export_wh = ctr_feed(g_ctr_second_export, rd.energy_export_wh, force_save);
+  second_energy_export_wh = ctr_feed(g_ctr_second_export, rd.energy_export_wh, force_save, dt);
   mains_frequency_hz = rd.frequence_hz;
   second_active_import_w = rd.second_active_import_w;
   second_active_export_w = rd.second_active_export_w;
@@ -144,9 +162,9 @@ static void apply_jsy_reading(const JsyMk194Reading &rd, bool apply_house) {
   if (apply_house) {
     house_voltage_v = rd.voltage_house_v;
     house_current_a = rd.current_house_a;
-    house_energy_import_wh = ctr_feed(g_ctr_house_import, rd.house_energy_import_wh_wh, force_save);
+    house_energy_import_wh = ctr_feed(g_ctr_house_import, rd.house_energy_import_wh_wh, force_save, dt);
     house_power_factor = rd.pf_house;
-    house_energy_export_wh = ctr_feed(g_ctr_house_export, rd.house_energy_export_wh_wh, force_save);
+    house_energy_export_wh = ctr_feed(g_ctr_house_export, rd.house_energy_export_wh_wh, force_save, dt);
     house_active_import_w = rd.house_active_import_w;
     house_active_export_w = rd.house_active_export_w;
     house_apparent_import_va = rd.pva_m;
