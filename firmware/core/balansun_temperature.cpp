@@ -220,16 +220,24 @@ bool balansun_temperature_apply_config_json(JsonObject root, bool has_slots, boo
                                          String &err) {
   if (has_gpio) {
     const int g = root["temp_gpio"].as<int>();
-    std::string gpioErr;
-    if (!balansun_temp_logic_validate_gpio(g, gpioErr)) {
-      err = gpioErr.c_str();
-      return false;
+    // GET /config exports the effective pin, -1 while the pin map disables the bus: a re-sent or
+    // restored snapshot (rollback, dry run) must apply, not stop the restore at this key.
+    if (g != balansun_temperature_effective_gpio()) {
+      if (g == kBalansunPinTempDisabled) {
+        pinTempGpio = kBalansunPinTempDisabled;
+      } else {
+        std::string gpioErr;
+        if (!balansun_temp_logic_validate_gpio(g, gpioErr)) {
+          err = gpioErr.c_str();
+          return false;
+        }
+        tempGpio = g;
+        if (balansun_temp_logic_is_allowed_gpio(g)) {
+          pinTempGpio = static_cast<int8_t>(g);
+        }
+      }
+      balansun_temperature_invalidate_bus();
     }
-    tempGpio = g;
-    if (balansun_temp_logic_is_allowed_gpio(g)) {
-      pinTempGpio = static_cast<int8_t>(g);
-    }
-    balansun_temperature_invalidate_bus();
   }
   if (has_slots) {
     JsonArray arr = root["temperature_slots"].as<JsonArray>();

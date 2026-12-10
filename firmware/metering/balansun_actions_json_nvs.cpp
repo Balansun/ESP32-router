@@ -2,6 +2,9 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <nvs.h>
+
+#include "storage_eeprom_layout.h"
 
 namespace {
 constexpr const char *kNamespace = "balansun_cfg";
@@ -13,6 +16,16 @@ bool balansun_actions_json_nvs_save(const char *json, size_t len) {
   if (!json || len == 0 || len > kMaxLen) return false;
   Preferences prefs;
   if (!prefs.begin(kNamespace, /*readOnly=*/false)) return false;
+  // The 20 KB partition also holds the config domains, Wi-Fi, counters and intraday data: a bigger
+  // set must leave room for the params rewrite of the next settings save.
+  const size_t stored = prefs.getBytesLength(kKey);
+  nvs_stats_t st;
+  if (len > stored && nvs_get_stats(nullptr, &st) == ESP_OK &&
+      !balansun_actions_json_nvs_fits(st.free_entries, stored, len,
+                                      static_cast<size_t>(kEepromSize - kEepromAdrParaActions))) {
+    prefs.end();
+    return false;
+  }
   // NVS skips the flash write when the stored blob is unchanged.
   const size_t wrote = prefs.putBytes(kKey, json, len);
   prefs.end();

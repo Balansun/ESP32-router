@@ -17,6 +17,8 @@ bool api_action_apply_collection_sparse(JsonObject actionsRoot, String &err, boo
 bool api_action_put_collection(const String& body, String& err);
 /** Apply actions config object (`schema_version`, `nb_actions`, `actions`) without extra parse buffer. */
 bool api_action_apply_collection_object(JsonObject actionsRoot, String &err, bool persistNow = true);
+/** Same checks as api_action_apply_collection_object(), changing nothing (dry runs). */
+bool api_action_validate_collection_object(JsonObject actionsRoot, String &err);
 bool api_action_put_one(int index, const String& body, String& err);
 bool api_action_put_one_object(int index, JsonObject obj, String& err);
 bool api_action_patch_one(int index, const String& body, String& err);

@@ -6,6 +6,7 @@
 #include "balansun_product_caps.h"
 #include "balansun_psram.h"
 #include "balansun_json.h"
+#include "balansun_pin_map.h"
 #include "balansun_regulation_modes.h"
 #include "balansun_wire_separators.h"
 #include "triac_api_shim.h"
@@ -214,6 +215,27 @@ static uint8_t regulation_mode_from_json(JsonObject o) {
   return kModeInactif;
 }
 
+/** Stored sets load as they were saved (InitGpio() still skips unsafe pins): only new input is checked. */
+static bool g_checkLocalGpios = true;
+
+/**
+ * A local action's gpio= pins: none on the chip's flash or PSRAM bus (InitGpio() runs at every boot,
+ * so the router would reset in a loop) and none the router drives itself (triac, zero-cross, UART).
+ */
+static bool local_action_gpios_ok(const String &on, const String &off, String &err) {
+  const String *paths[] = {&on, &off};
+  for (const String *path : paths) {
+    const int g = actions_logic_local_path_gpio(path->c_str());
+    if (g < 0) continue;
+    if (!balansun_local_action_gpio_safe(g) || g == pinTriacDim || g == pinZeroCross || g == pinUartRx ||
+        g == pinUartTx) {
+      err = String("gpio ") + g + " cannot drive a local action (flash, PSRAM or router pin, or not 0..33)";
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool buildLineFromJson(JsonObject o, int index, String& line, String& err) {
   const uint8_t actif = regulation_mode_from_json(o);
   if (o["title"].isNull()) {
@@ -241,6 +263,9 @@ static bool buildLineFromJson(JsonObject o, int index, String& line, String& err
     port = (int)(o["port"] | 80);
     ordreOn = o["path_on"] | "";
     ordreOff = o["path_off"] | "";
+    if (g_checkLocalGpios && host == "localhost" && !local_action_gpios_ok(ordreOn, ordreOff, err)) {
+      return false;
+    }
   }
   int repet = (int)(o["repeat_sec"] | 0);
   int tempo = (int)(o["tempo_sec"] | 0);
@@ -307,12 +332,8 @@ ActionsSnapshot actions_snapshot() {
   return s;
 }
 
-/**
- * Saves the changed actions. When they cannot be saved (too large for storage, flash error), the
- * previous set is put back so the outputs never run actions that are gone after a reboot.
- */
-bool actions_persist_or_restore(const ActionsSnapshot &before, String &err) {
-  if (api_action_persist_and_init_gpio()) return true;
+/** Puts a snapshot back in RAM and re-inits the outputs for it. */
+void actions_restore(const ActionsSnapshot &before) {
   String restoreErr;
   if (before.count == 0) {
     NbActions = 0;
@@ -320,6 +341,15 @@ bool actions_persist_or_restore(const ActionsSnapshot &before, String &err) {
     Serial.println(String(F("actions restore incomplete: ")) + restoreErr);
   }
   balansun_init_action_gpios();
+}
+
+/**
+ * Saves the changed actions. When they cannot be saved (too large for storage, flash error), the
+ * previous set is put back so the outputs never run actions that are gone after a reboot.
+ */
+bool actions_persist_or_restore(const ActionsSnapshot &before, String &err) {
+  if (api_action_persist_and_init_gpio()) return true;
+  actions_restore(before);
   err = "actions not saved to flash (too large for storage or write failed)";
   return false;
 }
@@ -369,10 +399,11 @@ bool api_action_put_one_object(int index, JsonObject obj, String& err) {
   return actions_persist_or_restore(before, err);
 }
 
-static bool apply_actions_collection_object(JsonObject doc, String &err) {
+/** assign=false only validates (dry runs): nothing is changed. */
+static bool apply_actions_collection_object(JsonObject doc, String &err, bool assign = true) {
   if (doc["actions"].isNull() || !doc["actions"].is<JsonArray>()) {
     if (!doc["nb_actions"].isNull() && doc["nb_actions"].as<int>() == 0) {
-      NbActions = 0;
+      if (assign) NbActions = 0;
       return true;
     }
     err = "missing actions array";
@@ -382,7 +413,7 @@ static bool apply_actions_collection_object(JsonObject doc, String &err) {
   const int nb_declared = doc["nb_actions"] | -1;
   if (ar.size() == 0) {
     if (nb_declared == 0) {
-      NbActions = 0;
+      if (assign) NbActions = 0;
       return true;
     }
     err = "actions length invalid";
@@ -398,6 +429,7 @@ static bool apply_actions_collection_object(JsonObject doc, String &err) {
     String line;
     if (!jsonToLine(ar[i], i, line, err)) return false;
   }
+  if (!assign) return true;
   for (int i = 0; i < newCount; i++) {
     String line;
     jsonToLine(ar[i], i, line, err);  // validated above
@@ -417,6 +449,10 @@ static bool apply_actions_collection_json(const String &body, String &err) {
     return false;
   }
   return apply_actions_collection_object(doc.as<JsonObject>(), err);
+}
+
+bool api_action_validate_collection_object(JsonObject actionsRoot, String &err) {
+  return apply_actions_collection_object(actionsRoot, err, false);
 }
 
 bool api_action_apply_collection_object(JsonObject actionsRoot, String &err, bool persistNow) {
@@ -473,6 +509,10 @@ bool api_action_put_collection(const String &body, String &err) {
 }
 
 bool balansun_actions_load_eeprom_json(const String &json, String &err) {
+  struct StoredSetScope {
+    StoredSetScope() { g_checkLocalGpios = false; }
+    ~StoredSetScope() { g_checkLocalGpios = true; }
+  } storedSet;
   err.clear();
   if (json.length() == 0) {
     return true;
@@ -518,11 +558,8 @@ bool api_action_patch_one(int index, const String& body, String& err) {
   return api_action_patch_one_object(index, pat.as<JsonObject>(), err);
 }
 
-bool api_action_patch_one_object(int index, JsonObject pobj, String& err) {
-  if (index < 0 || index >= NbActions) {
-    err = "index out of range for patch";
-    return false;
-  }
+/** Merges a PATCH object into channel `index` and applies it in RAM only (no save, no GPIO init). */
+static bool patch_one_in_ram(int index, JsonObject pobj, String& err) {
   BalansunJsonDoc _balansunJsonPool6 = balansun_json_doc_alloc(6144);
   JsonDocument &cur = _balansunJsonPool6;
   JsonObject base = cur.to<JsonObject>();
@@ -538,9 +575,18 @@ bool api_action_patch_one_object(int index, JsonObject pobj, String& err) {
   }
   String line;
   if (!jsonToLine(cur.as<JsonVariant>(), index, line, err)) return false;
-  const ActionsSnapshot before = actions_snapshot();
   load_channels[index].parse_from_wire(line);
   apply_regulationCoeffsFromJson(index, pobj);
+  return true;
+}
+
+bool api_action_patch_one_object(int index, JsonObject pobj, String& err) {
+  if (index < 0 || index >= NbActions) {
+    err = "index out of range for patch";
+    return false;
+  }
+  const ActionsSnapshot before = actions_snapshot();
+  if (!patch_one_in_ram(index, pobj, err)) return false;  // refused before anything changed
   return actions_persist_or_restore(before, err);
 }
 
@@ -580,7 +626,14 @@ bool api_action_patch_collection_batch_object(JsonObject root, String& err) {
       err = "update missing set";
       return false;
     }
-    if (!api_action_patch_one_object(idx, setObj, err)) return false;
   }
-  return true;
+  // All or nothing, one save: a later refused update must not leave the earlier ones applied.
+  const ActionsSnapshot before = actions_snapshot();
+  for (JsonObject u : upd) {
+    if (!patch_one_in_ram((int)u["index"], u["set"].as<JsonObject>(), err)) {
+      actions_restore(before);
+      return false;
+    }
+  }
+  return actions_persist_or_restore(before, err);
 }

@@ -82,3 +82,6 @@ public:
 
 
 
+
+/** Whether a local action may drive this GPIO on this chip (not its flash or PSRAM bus). */
+bool balansun_local_action_gpio_safe(int gpio);

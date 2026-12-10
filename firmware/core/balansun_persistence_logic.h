@@ -47,6 +47,13 @@ inline void persist_mark_dirty(PersistCoalescerState &s, uint32_t now_ms) {
   s.last_change_ms = now_ms;
 }
 
+/** A flush that did not reach flash: keep the batch pending and retry one debounce window later. */
+inline void persist_after_failed_flush(PersistCoalescerState &s, uint32_t now_ms) {
+  s.dirty = true;
+  s.dirty_since_ms = now_ms;  // restart the max-defer clock too, or every service tick would retry
+  s.last_change_ms = now_ms;
+}
+
 /** Clear the pending batch after a flush actually happened (critical or deferred). */
 inline void persist_after_flush(PersistCoalescerState &s, uint32_t now_ms) {
   s.dirty = false;

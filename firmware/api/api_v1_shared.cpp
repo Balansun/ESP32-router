@@ -7,7 +7,9 @@
 #include "balansun_regulation_logic.h"
 #include "balansun_regulation_state.h"
 #include "balansun_config_daily_cap_logic.h"
+#include "actions_logic.h"
 #include "balansun_diag.h"
+#include "balansun_persistence.h"
 #include "balansun_triac_calibration_logic.h"
 #include "metering/pmqtt_bindings.h"
 #include "metering/victron_gx_mqtt.h"
@@ -706,12 +708,20 @@ bool ApiSetSource(const String &nextSource, bool persist, String &err) {
     err = "unsupported source";
     return false;
   }
+  const String victronBefore = victron_settings_fingerprint();
   Source = nextSource;
   balansun_active_source_refresh_from_global_string();
   if (balansun_active_source_get() != SourceId::BalansunPeer) Source_data = Source;
-  if (persist) persistConfigToEeprom();
+  bool saved = true;
+  if (persist && persistConfigToEeprom() < 0) {
+    // Live but not in flash: leave it to the deferred flush, which retries until it is saved.
+    persistence_request_config_deferred();
+    err = "EEPROM commit failed; source not saved to flash";
+    saved = false;
+  }
+  victron_reconnect_if_changed(victronBefore);  // starts the GX link on a switch to VictronGx
   ApiMqttReconnect();
-  return true;
+  return saved;
 }
 
 const char *override_state_name(byte state) {
@@ -745,6 +755,11 @@ static void api_sync_action0_override_triac(byte override_state, int triac_perce
 }
 
 bool ApiSetActionOverride(int idx, const char *state, int triacPercent, unsigned long durationSec, String &err) {
+  // A longer (or negative, cast to unsigned) duration would read as expired at once.
+  if (durationSec > kActionOverrideMaxDurationSec) {
+    err = String("duration_s must be 0..") + String(kActionOverrideMaxDurationSec);
+    return false;
+  }
   const ActionOverrideValidation v = actions_api_logic_validate_override(
       idx, kMaxRoutingActions, state, triacPercent, temperature, triacOverrideMaxTempC);
   if (!v.ok) {

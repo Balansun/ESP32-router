@@ -30,7 +30,10 @@ void handle_post_health_self_test_run() {
 void handle_post_health_self_test_skip() {
   API_AUTH_GUARD();
   balansun_self_test_skip();
-  persistConfigToEeprom();
+  if (persistConfigToEeprom() < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; self-test state not saved to flash");
+    return;
+  }
   api_send_json(server, 200, "{\"ok\":true,\"skipped\":true}");
 }
 
@@ -46,7 +49,10 @@ void handle_post_health_self_test_simulate() {
   g_self_test.pending = false;
   g_self_test.run_epoch = balansun_self_test_stamp_run_epoch();
   balansun_self_test_disarm_boot_pending();
-  persistConfigToEeprom();
+  if (persistConfigToEeprom() < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; self-test state not saved to flash");
+    return;
+  }
   api_send_json(server, 200, "{\"ok\":true}");
 }
 #endif

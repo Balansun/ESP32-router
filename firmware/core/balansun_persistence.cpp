@@ -18,9 +18,13 @@ bool g_flushing = false;
 
 void do_flush() {
   g_flushing = true;
-  persistConfigToEeprom();  // serializes ALL globals -> includes any pending deferred change
+  const int rc = persistConfigToEeprom();  // serializes ALL globals -> includes any pending deferred change
   g_flushing = false;
-  // persistence_notify_flushed() already cleared g_state via the call above; belt-and-braces:
+  if (rc < 0) {
+    // Nothing was committed: keep the change pending so it is not lost at the next reboot.
+    persist_after_failed_flush(g_state, millis());
+    return;
+  }
   persist_after_flush(g_state, millis());
 }
 }  // namespace

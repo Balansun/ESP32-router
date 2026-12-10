@@ -225,6 +225,10 @@ void handle_post_factory_reset() {
 void handle_post_save_now() {
   API_AUTH_GUARD();
   int addr = persistConfigToEeprom();
+  if (addr < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; settings not saved to flash");
+    return;
+  }
   JsonDocument doc;
   doc["ok"] = true;
   doc["eeprom_bytes"] = addr;
@@ -380,22 +384,25 @@ LoginClientState *login_client_find(uint32_t ip) {
   return nullptr;
 }
 
-/** Free slot first, else the oldest unlocked one, else the oldest lockout. */
-LoginClientState &login_client_claim(uint32_t ip) {
+/**
+ * Free slot first, else the oldest whose last failure (or lockout) is over. nullptr while every slot
+ * holds recent failures: evicting one would let a client rotating addresses guess without limit.
+ */
+LoginClientState *login_client_claim(uint32_t ip) {
+  const unsigned long now = millis();
   LoginClientState *pick = nullptr;
   for (LoginClientState &c : g_loginClients) {
     if (c.failures == 0) {
       pick = &c;
       break;
     }
-    if (!pick || (pick->locked && !c.locked) ||
-        (pick->locked == c.locked && static_cast<long>(c.lastMs - pick->lastMs) < 0)) {
-      pick = &c;
-    }
+    if (now - c.lastMs < kLoginLockoutMs) continue;
+    if (!pick || static_cast<long>(c.lastMs - pick->lastMs) < 0) pick = &c;
   }
+  if (!pick) return nullptr;
   *pick = LoginClientState{};
   pick->ip = ip;
-  return *pick;
+  return pick;
 }
 }  // namespace
 
@@ -421,14 +428,19 @@ void handle_post_auth_login() {
     api_send_json(server, 200, "{\"ok\":true}");
     return;
   }
+  // A new address needs a slot to count its failures before its password is checked.
+  if (!client) client = login_client_claim(clientIp);
+  if (!client) {
+    api_error(server, 429, "too_many_attempts", "Too many failed logins; retry in a minute");
+    return;
+  }
   if (!api_session_validate_password(pw)) {
-    LoginClientState &c = client ? *client : login_client_claim(clientIp);
-    c.lastMs = millis();
-    if (++c.failures >= kLoginMaxFailures) c.locked = true;
+    client->lastMs = millis();
+    if (++client->failures >= kLoginMaxFailures) client->locked = true;
     api_error(server, 401, "unauthorized", "Invalid password");
     return;
   }
-  if (client) *client = LoginClientState{};
+  *client = LoginClientState{};
   String token;
   if (!api_session_issue(token)) {
     api_error(server, 500, "internal_error", "failed to create session");

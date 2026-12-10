@@ -1,5 +1,8 @@
 #include "actions_logic.h"
 
+#include <cstdlib>
+#include <cstring>
+
 uint8_t actions_logic_active_type(const ActionScheduleConfig &cfg, int wall_decihours) {
   uint8_t s = 0;
   for (int i = 0; i < cfg.period_count; i++) {
@@ -72,5 +75,33 @@ bool actions_logic_period_schedule_valid(uint8_t period_count, const int period_
     prev_end = end;
   }
   if (period_end[n - 1] != kActionScheduleTimeMax) return false;
+  return true;
+}
+
+int actions_logic_local_path_gpio(const char *path) {
+  if (!path) return -1;
+  const char *p = strstr(path, "gpio=");
+  if (!p) return -1;
+  p += 5;
+  // InitGpio(): String::toInt() of the text up to the next '&', else of the next 2 characters.
+  const char *amp = strchr(p, '&');
+  size_t n = amp ? static_cast<size_t>(amp - p) : 2;
+  char buf[12];
+  if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+  size_t i = 0;
+  for (; i < n && p[i] != '\0'; i++) buf[i] = p[i];
+  buf[i] = '\0';
+  return static_cast<int>(atol(buf));
+}
+
+bool actions_logic_local_gpio_allowed(int gpio, bool target_s3, bool psram) {
+  if (gpio < 0 || gpio > 33) return false;
+  if (target_s3) {
+    if (gpio >= 22 && gpio <= 32) return false;
+    if (psram && gpio == 33) return false;
+    return true;
+  }
+  if (gpio >= 6 && gpio <= 11) return false;
+  if (psram && (gpio == 16 || gpio == 17)) return false;
   return true;
 }

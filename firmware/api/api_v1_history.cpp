@@ -549,7 +549,10 @@ void handle_put_pwm() {
   if (hasDuty) pwmDutyPercent = newDuty;
   if (!doc["pwm_inverted"].isNull()) pwmInverted = doc["pwm_inverted"].as<bool>();
   balansun_pwm_hw_reinit();
-  persistConfigToEeprom();
+  if (persistConfigToEeprom() < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; PWM settings not saved to flash");
+    return;
+  }
   handle_get_pwm();
 }
 

@@ -98,11 +98,13 @@ void recompute_grid_sum(void) {
   g_raw.grid_w = 0.0f;
   g_raw.have_grid = false;
   const uint8_t phases = g_cfg.phases;
+  float sum = 0.0f;
   for (uint8_t p = 0; p < phases; p++) {
-    if (!g_grid_phase_ok[p]) return;
-    g_raw.grid_w += g_grid_phase_w[p];
-    g_raw.have_grid = true;
+    if (!g_grid_phase_ok[p]) return;  // a partial sum is not a grid reading
+    sum += g_grid_phase_w[p];
   }
+  g_raw.grid_w = sum;
+  g_raw.have_grid = phases > 0;
 }
 
 void apply_surplus_to_globals(void) {
@@ -295,7 +297,14 @@ void victron_gx_mqtt_begin(void) {
   }
 }
 
-void victron_gx_mqtt_reconnect(void) { g_resetRequested.store(true); }
+void victron_gx_mqtt_reconnect(void) {
+  // Boot creates the task only when VictronGx is the source: a runtime switch to it starts it here.
+  if (victron_active()) {
+    victron_gx_mqtt_begin();
+  } else {
+    g_resetRequested.store(true);
+  }
+}
 
 void victron_gx_mqtt_service_tick(void) {}
 

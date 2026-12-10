@@ -3,6 +3,7 @@
  */
 #include "api_v1_common.h"
 #include "balansun_hw_profile.h"
+#include "metering/pmqtt_bindings.h"
 void fleet_append_export_config(JsonObject o) {
   o["source"] = Source;
   o["ext_peer_ip"] = ip32ToDotted(ext_peer_ip);
@@ -114,6 +115,14 @@ void handle_post_fleet_import() {
     return;
   }
   const bool dry_run = doc["dry_run"] | false;
+  // Config applies before the actions: snapshot it so refused actions do not leave it live.
+  const bool rollbackNeeded = !dry_run && !doc["config"].isNull() && !doc["actions"].isNull();
+  BalansunJsonDoc cfgSnapPool =
+      balansun_json_doc_alloc(rollbackNeeded ? balansun_hw_caps_now().config_export_json_cap : 64);
+  JsonDocument &cfgSnapDoc = cfgSnapPool;
+  JsonObject cfgSnap = cfgSnapDoc.to<JsonObject>();
+  if (rollbackNeeded) api_append_config_object(cfgSnap);
+  const String bindingsBefore = PmqttBindingsJson;
   if (!doc["config"].isNull()) {
     String err;
     // A dry run only validates: the running config is restored before answering.
@@ -124,9 +133,22 @@ void handle_post_fleet_import() {
       return;
     }
   }
-  if (!doc["actions"].isNull() && !dry_run) {
+  if (!doc["actions"].isNull()) {
     String err;
-    if (!api_action_apply_collection_object(doc["actions"].as<JsonObject>(), err)) {
+    const bool ok = dry_run ? api_action_validate_collection_object(doc["actions"].as<JsonObject>(), err)
+                            : api_action_apply_collection_object(doc["actions"].as<JsonObject>(), err);
+    if (!ok) {
+      if (rollbackNeeded) {
+        // Bindings first: a Pmqtt snapshot is validated against the bindings in place.
+        if (PmqttBindingsJson != bindingsBefore) {
+          PmqttBindingsJson = bindingsBefore;
+          pmqtt_bindings_invalidate_cache();
+        }
+        String restoreErr;
+        if (cfgSnapDoc.overflowed() || !config_restore_snapshot(cfgSnap, restoreErr)) {
+          Serial.println(String(F("fleet import rollback: config incomplete: ")) + restoreErr);
+        }
+      }
       api_error(server, 400, "validation", err.c_str());
       return;
     }
@@ -153,7 +175,10 @@ void handle_put_fleet_trust_key() {
     return;
   }
   fleetTrustKey = String(key);
-  persistConfigToEeprom();
+  if (persistConfigToEeprom() < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; trust key not saved to flash");
+    return;
+  }
   JsonDocument o;
   o["ok"] = true;
   o["configured"] = fleetTrustKey.length() > 0;

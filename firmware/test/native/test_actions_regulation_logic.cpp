@@ -69,6 +69,44 @@ TEST(ActionsLogic, OverrideExpired) {
   EXPECT_FALSE(actions_logic_override_expired(kActionOverrideOn, 0, 2000));
 }
 
+TEST(ActionsLogic, OverrideMaxDurationFitsSigned32BitExpiry) {
+  // ESP32 millis() arithmetic is 32-bit: the longest accepted override must not read as expired.
+  EXPECT_LT(static_cast<unsigned long long>(kActionOverrideMaxDurationSec) * 1000ULL, 1ULL << 31);
+  const uint32_t now = 0xF0000000u;  // close to the millis() wrap
+  const uint32_t until = now + static_cast<uint32_t>(kActionOverrideMaxDurationSec * 1000ULL);
+  EXPECT_LT(static_cast<int32_t>(now - until), 0);
+  // 30 days, which the API now refuses, would already look expired.
+  const uint32_t until30 = now + static_cast<uint32_t>(30ULL * 86400ULL * 1000ULL);
+  EXPECT_GE(static_cast<int32_t>(now - until30), 0);
+}
+
+TEST(ActionsLogic, LocalPathGpioParsedLikeInitGpio) {
+  EXPECT_EQ(actions_logic_local_path_gpio("gpio=5&out=1"), 5);
+  EXPECT_EQ(actions_logic_local_path_gpio("gpio=16"), 16);
+  EXPECT_EQ(actions_logic_local_path_gpio("init=1&gpio=7&out=0"), 7);
+  EXPECT_EQ(actions_logic_local_path_gpio("gpio=123"), 12);  // 2 characters when no '&' follows
+  EXPECT_EQ(actions_logic_local_path_gpio("out=1"), -1);
+  EXPECT_EQ(actions_logic_local_path_gpio(""), -1);
+  EXPECT_EQ(actions_logic_local_path_gpio(nullptr), -1);
+}
+
+TEST(ActionsLogic, LocalGpioRefusesFlashAndPsramPins) {
+  for (int g = 6; g <= 11; g++) EXPECT_FALSE(actions_logic_local_gpio_allowed(g, false, false)) << g;
+  EXPECT_TRUE(actions_logic_local_gpio_allowed(16, false, false));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(16, false, true));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(17, false, true));
+  EXPECT_TRUE(actions_logic_local_gpio_allowed(5, false, true));
+  EXPECT_TRUE(actions_logic_local_gpio_allowed(33, false, true));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(34, false, false));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(-1, false, false));
+  // ESP32-S3: flash/PSRAM on 26..32, no pads on 22..25, octal PSRAM on 33.
+  EXPECT_TRUE(actions_logic_local_gpio_allowed(8, true, true));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(22, true, false));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(26, true, false));
+  EXPECT_FALSE(actions_logic_local_gpio_allowed(33, true, true));
+  EXPECT_TRUE(actions_logic_local_gpio_allowed(33, true, false));
+}
+
 TEST(ActionsLogic, TriacScheduleRespectsTemperature) {
   ActionScheduleConfig cfg;
   cfg.period_count = 1;

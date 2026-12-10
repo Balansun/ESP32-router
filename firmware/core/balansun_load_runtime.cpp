@@ -6,6 +6,15 @@
 #include "actions_logic.h"
 #include "balansun_regulation_modes.h"
 
+bool balansun_local_action_gpio_safe(int gpio) {
+#if CONFIG_IDF_TARGET_ESP32S3
+  constexpr bool kTargetS3 = true;
+#else
+  constexpr bool kTargetS3 = false;
+#endif
+  return actions_logic_local_gpio_allowed(gpio, kTargetS3, psramFound());
+}
+
 void Action::InitGpio() {
   int p;
   int q;
@@ -18,12 +27,16 @@ void Action::InitGpio() {
       q = S.indexOf("&");
       if (q == -1) q = 2;
       GpioOn = S.substring(0, q).toInt();
-      pinMode(GpioOn, OUTPUT);
-      OutOn = 1 + path_on.indexOf("out=1");
-      OutOn = min(OutOn, 1);
-      if (path_off.indexOf("init") >= 0) On = true;
-      if (path_on.indexOf("init=0") >= 0) digitalWrite(GpioOn, 0);
-      if (path_on.indexOf("init=1") >= 0) digitalWrite(GpioOn, 1);
+      // Flash/PSRAM pins as outputs reset the chip, and this runs at every boot: never touch them.
+      if (!balansun_local_action_gpio_safe(GpioOn)) GpioOn = -1;
+      if (GpioOn >= 0) {
+        pinMode(GpioOn, OUTPUT);
+        OutOn = 1 + path_on.indexOf("out=1");
+        OutOn = min(OutOn, 1);
+        if (path_off.indexOf("init") >= 0) On = true;
+        if (path_on.indexOf("init=0") >= 0) digitalWrite(GpioOn, 0);
+        if (path_on.indexOf("init=1") >= 0) digitalWrite(GpioOn, 1);
+      }
     }
     p = path_off.indexOf("gpio=");
     if (p >= 0) {
@@ -31,12 +44,15 @@ void Action::InitGpio() {
       q = S.indexOf("&");
       if (q == -1) q = 2;
       GpioOff = S.substring(0, q).toInt();
-      pinMode(GpioOff, OUTPUT);
-      OutOff = 1 + path_off.indexOf("out=1");
-      OutOff = min(OutOff, 1);
-      if (path_off.indexOf("init") >= 0) On = false;
-      if (path_off.indexOf("init=0") >= 0) digitalWrite(GpioOff, 0);
-      if (path_off.indexOf("init=1") >= 0) digitalWrite(GpioOff, 1);
+      if (!balansun_local_action_gpio_safe(GpioOff)) GpioOff = -1;
+      if (GpioOff >= 0) {
+        pinMode(GpioOff, OUTPUT);
+        OutOff = 1 + path_off.indexOf("out=1");
+        OutOff = min(OutOff, 1);
+        if (path_off.indexOf("init") >= 0) On = false;
+        if (path_off.indexOf("init=0") >= 0) digitalWrite(GpioOff, 0);
+        if (path_off.indexOf("init=1") >= 0) digitalWrite(GpioOff, 1);
+      }
     }
     valide = true;
     if (GpioOff < 0 || GpioOff > 33 || GpioOn < 0 || GpioOn > 33) valide = false;

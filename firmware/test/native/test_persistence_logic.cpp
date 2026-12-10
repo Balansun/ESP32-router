@@ -58,6 +58,20 @@ TEST(PersistCoalescer, AfterFlushClearsAndCounts) {
   EXPECT_FALSE(persist_should_flush(s, cfg, 1000 + 100 * kMin));
 }
 
+TEST(PersistCoalescer, FailedFlushStaysDirtyAndBacksOff) {
+  PersistCoalescerState s;
+  PersistCoalescerConfig cfg = make_cfg(5 * kMin, 60 * kMin);
+  persist_mark_dirty(s, 0);
+  persist_mark_dirty(s, 58 * kMin);
+  ASSERT_TRUE(persist_should_flush(s, cfg, 60 * kMin));  // max-defer ceiling
+  persist_after_failed_flush(s, 60 * kMin);              // nothing reached flash
+  EXPECT_TRUE(s.dirty);
+  EXPECT_EQ(s.flush_count, 0u);
+  // Not again on the next service tick (the ceiling restarts), but one debounce window later.
+  EXPECT_FALSE(persist_should_flush(s, cfg, 60 * kMin + 1000));
+  EXPECT_TRUE(persist_should_flush(s, cfg, 65 * kMin));
+}
+
 TEST(PersistCoalescer, MillisWraparoundSafe) {
   PersistCoalescerState s;
   PersistCoalescerConfig cfg = make_cfg(5 * kMin, 24 * 60 * kMin);
