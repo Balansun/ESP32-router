@@ -287,7 +287,7 @@ void handle_put_system_backup() {
     JsonDocument &cfgSnapDoc = cfgSnapPool;
     JsonObject cfgSnap = cfgSnapDoc.to<JsonObject>();
     api_append_config_object(cfgSnap);
-    const String bindingsBefore = PmqttBindingsJson;
+    const String bindingsBefore = PmqttBindingsJson.c_str();
     const String actionsBefore = balansun_actions_serialize_eeprom_json();
     const int nbActionsBefore = NbActions;
     bool configApplied = false;

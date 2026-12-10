@@ -660,7 +660,7 @@ static bool config_apply_from_json_impl(JsonObject root, bool fullPut, bool keep
     err = "dry run unavailable: config snapshot overflow";
     return false;
   }
-  const String bindingsBefore = PmqttBindingsJson;
+  const String bindingsBefore = PmqttBindingsJson.c_str();
   extern bool mqtt_ha_discovered;
   const bool discoveredBefore = mqtt_ha_discovered;
   const String victronBefore = victron_settings_fingerprint();
