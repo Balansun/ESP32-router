@@ -122,7 +122,7 @@ void handle_post_fleet_import() {
   JsonDocument &cfgSnapDoc = cfgSnapPool;
   JsonObject cfgSnap = cfgSnapDoc.to<JsonObject>();
   if (rollbackNeeded) api_append_config_object(cfgSnap);
-  const String bindingsBefore = PmqttBindingsJson;
+  const String bindingsBefore = PmqttBindingsJson.c_str();
   if (!doc["config"].isNull()) {
     String err;
     // A dry run only validates: the running config is restored before answering.
