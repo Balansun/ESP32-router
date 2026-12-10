@@ -161,9 +161,10 @@ void on_victron_message(char *topic, byte *payload, unsigned int length) {
   } else if (topic_is_grid(topicStr)) {
     if (!grid_topics_needed()) return;
     int phaseIdx = -1;
+    // "/Ac/Grid/L" is 10 characters: the phase digit sits right after it.
     const int lpos = topicStr.indexOf("/Ac/Grid/L");
-    if (lpos >= 0 && lpos + 11 < topicStr.length()) {
-      const char phaseChar = topicStr.charAt(lpos + 11);
+    if (lpos >= 0 && lpos + 10 < static_cast<int>(topicStr.length())) {
+      const char phaseChar = topicStr.charAt(lpos + 10);
       if (phaseChar >= '1' && phaseChar <= '3') phaseIdx = phaseChar - '1';
     }
     if (phaseIdx < 0 || phaseIdx > 2) return;

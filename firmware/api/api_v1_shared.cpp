@@ -158,7 +158,37 @@ void api_append_config_object(JsonObject o) {
   }
 }
 
-static bool config_validate_caps(JsonObject root, String &err) {
+/** Meter-specific key of a source this firmware does not compile in. */
+static bool config_key_unsupported_meter_field(const BalansunConfigCapContext &ctx, const char *key) {
+  char missing[64] = "";
+  return !balansun_config_key_allowed(ctx, key, nullptr, missing) &&
+         strcmp(missing, "unsupported_meter_field") == 0;
+}
+
+/** True when `v` changes nothing: null, empty, false, zero, [] or equal to `current`. */
+static bool config_value_is_neutral(JsonVariantConst v, JsonVariantConst current) {
+  if (v.isNull()) return true;
+  if (v.is<bool>()) return !v.as<bool>() || (current.is<bool>() && current.as<bool>());
+  if (v.is<const char *>()) {
+    const char *s = v.as<const char *>();
+    const char *c = current.as<const char *>();
+    return s[0] == '\0' || (c != nullptr && strcmp(s, c) == 0);
+  }
+  if (v.is<double>()) {
+    const double d = v.as<double>();
+    return d == 0.0 || (current.is<double>() && d == current.as<double>());
+  }
+  if (v.is<JsonArrayConst>()) return v.as<JsonArrayConst>().size() == 0;
+  return false;
+}
+
+/**
+ * GET /config and backups always export the meter fields of every source (enphase_*, calib_*,
+ * pmqtt_*, ...). On a build without that source, such a field that changes nothing (`current` is
+ * the running config) is dropped from `root` instead of rejected, so exports round-trip; a real
+ * value is still refused with cap:unsupported_meter_field.
+ */
+static bool config_validate_caps(JsonObject root, JsonObjectConst current, String &err) {
   if (balansun_api_safety_lockout_active()) {
     for (JsonPair kv : root) {
       if (balansun_config_key_blocked_by_safety_lockout(kv.key().c_str())) {
@@ -168,6 +198,9 @@ static bool config_validate_caps(JsonObject root, String &err) {
     }
   }
   const BalansunConfigCapContext ctx = balansun_config_cap_context_default();
+  constexpr int kMaxDropped = 24;
+  char dropped[kMaxDropped][32];
+  int droppedCount = 0;
   for (JsonPair kv : root) {
     char missing[64] = "";
     const char *value = nullptr;
@@ -182,10 +215,16 @@ static bool config_validate_caps(JsonObject root, String &err) {
       value = ms;
     }
     if (!balansun_config_key_allowed(ctx, key, value, missing)) {
+      if (strcmp(missing, "unsupported_meter_field") == 0 && droppedCount < kMaxDropped &&
+          strlen(key) < sizeof(dropped[0]) && config_value_is_neutral(kv.value(), current[key])) {
+        strcpy(dropped[droppedCount++], key);
+        continue;
+      }
       err = String("cap:") + missing;
       return false;
     }
   }
+  for (int i = 0; i < droppedCount; i++) root.remove(dropped[i]);
   return true;
 }
 
@@ -195,9 +234,15 @@ static String victron_settings_fingerprint() {
          String(victron_grid_phases);
 }
 
+/** Reconnect the GX link only on a real change: a re-sent, rolled-back or dry-run value must not drop it. */
+static void victron_reconnect_if_changed(const String &before) {
+  if (victron_settings_fingerprint() != before) {
+    victron_gx_mqtt_reconnect();
+  }
+}
+
 static bool config_apply_from_json_inner(JsonObject root, bool fullPut, bool checkCaps, String &err) {
-  if (checkCaps && !config_validate_caps(root, err)) return false;
-  const String victronBefore = victron_settings_fingerprint();
+  if (checkCaps && !config_validate_caps(root, JsonObjectConst(), err)) return false;
   const char *keys[] = {"dhcp_on", "ip_fixed", "gateway", "subnet_mask", "dns", "source", "ext_peer_ip",
                        "ext_peer_port", "ext_peer_path", "ext_protocol", "enphase_user", "enphase_password",
                        "meter_channel", "enphase_serial",
@@ -210,8 +255,10 @@ static bool config_apply_from_json_inner(JsonObject root, bool fullPut, bool che
                        "mains_frequency_hz_manual", "triac_override_max_temp_c", "http_cors_enabled"};
   const int nkeys = sizeof(keys) / sizeof(keys[0]);
   if (fullPut) {
+    const BalansunConfigCapContext capCtx = balansun_config_cap_context_default();
     for (int i = 0; i < nkeys; i++) {
-      if (root[keys[i]].isNull()) {
+      // Meter fields of a source this build lacks cannot be applied (dropped by the cap check).
+      if (root[keys[i]].isNull() && !config_key_unsupported_meter_field(capCtx, keys[i])) {
         err = String("missing key ") + keys[i];
         return false;
       }
@@ -591,42 +638,67 @@ static bool config_apply_from_json_inner(JsonObject root, bool fullPut, bool che
     }
   }
   if (!balansun_status_led_apply_config_json(root, err)) return false;
-  // Reconnect only on a real change: a re-sent or rolled-back value must not drop the GX link.
-  if (victron_settings_fingerprint() != victronBefore) {
-    victron_gx_mqtt_reconnect();
-  }
   return true;
 }
 
-bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
-  // Keys are applied one by one and validation can fail midway: snapshot the full running config
-  // (same export as GET /config) and re-apply it on failure, so a rejected request changes nothing.
-  if (!config_validate_caps(root, err)) return false;  // nothing applied yet
+/**
+ * Keys are applied one by one and validation can fail midway: snapshot the full running config
+ * (same export as GET /config) and re-apply it on failure, so a rejected request changes nothing.
+ * keep=false validates only: the snapshot is re-applied even on success (dry runs).
+ */
+static bool config_apply_from_json_impl(JsonObject root, bool fullPut, bool keep, String &err) {
   const BalansunHwCaps caps = balansun_hw_caps_now();
   BalansunJsonDoc snapPool = balansun_json_doc_alloc(caps.config_export_json_cap);
   JsonDocument &snap = snapPool;
   JsonObject snapCfg = snap.to<JsonObject>();
   api_append_config_object(snapCfg);
   const bool snapOk = !snap.overflowed();
+  if (!config_validate_caps(root, snapCfg, err)) return false;  // nothing applied yet
+  if (!keep && !snapOk) {
+    err = "dry run unavailable: config snapshot overflow";
+    return false;
+  }
   const String bindingsBefore = PmqttBindingsJson;
   extern bool mqtt_ha_discovered;
   const bool discoveredBefore = mqtt_ha_discovered;
-  if (config_apply_from_json_inner(root, fullPut, false, err)) return true;
-  if (snapOk) {
-    String restoreErr;
-    if (!config_apply_from_json_inner(snapCfg, false, false, restoreErr)) {
-      Serial.println(String(F("config rollback incomplete: ")) + restoreErr);
+  const String victronBefore = victron_settings_fingerprint();
+  const bool ok = config_apply_from_json_inner(root, fullPut, false, err);
+  if (!ok || !keep) {
+    // Bindings first: a Pmqtt snapshot is validated against the bindings in place.
+    if (PmqttBindingsJson != bindingsBefore) {
+      PmqttBindingsJson = bindingsBefore;
+      pmqtt_bindings_invalidate_cache();
     }
-  } else {
-    Serial.println(F("config rollback skipped: snapshot overflow"));
+    if (snapOk) {
+      String restoreErr;
+      if (!config_apply_from_json_inner(snapCfg, false, false, restoreErr)) {
+        Serial.println(String(F("config rollback incomplete: ")) + restoreErr);
+      }
+      // The restored config equals the published one: no discovery republish needed.
+      mqtt_ha_discovered = discoveredBefore;
+    } else {
+      Serial.println(F("config rollback skipped: snapshot overflow"));
+    }
   }
-  if (PmqttBindingsJson != bindingsBefore) {
-    PmqttBindingsJson = bindingsBefore;
-    pmqtt_bindings_invalidate_cache();
-  }
-  // The restored config equals the published one: no discovery republish needed.
-  if (snapOk) mqtt_ha_discovered = discoveredBefore;
-  return false;
+  victron_reconnect_if_changed(victronBefore);
+  return ok;
+}
+
+bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
+  return config_apply_from_json_impl(root, fullPut, true, err);
+}
+
+bool config_validate_from_json(JsonObject root, bool fullPut, String &err) {
+  return config_apply_from_json_impl(root, fullPut, false, err);
+}
+
+bool config_restore_snapshot(JsonObject snapshot, String &err) {
+  // The snapshot is the running config exported earlier: no capability check, which would refuse
+  // the meter fields of sources this build lacks (always exported).
+  const String victronBefore = victron_settings_fingerprint();
+  const bool ok = config_apply_from_json_inner(snapshot, false, false, err);
+  victron_reconnect_if_changed(victronBefore);
+  return ok;
 }
 
 bool ApiSetSource(const String &nextSource, bool persist, String &err) {

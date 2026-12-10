@@ -138,6 +138,10 @@ static const size_t kHttpAuthBodyMax = 128;
 
 void api_append_config_object(JsonObject o);
 bool config_apply_from_json(JsonObject root, bool fullPut, String &err);
+/** Validates only: applies `root`, then restores the running config (dry runs). */
+bool config_validate_from_json(JsonObject root, bool fullPut, String &err);
+/** Re-applies an api_append_config_object() snapshot without capability checks (rollback). */
+bool config_restore_snapshot(JsonObject snapshot, String &err);
 void api_append_action_override(JsonObject o, int idx);
 void api_append_measurements_object(JsonObject doc);
 const char *override_state_name(byte state);

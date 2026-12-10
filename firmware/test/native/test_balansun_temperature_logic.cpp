@@ -93,6 +93,26 @@ TEST(BalansunTemperatureLogic, AddressBinding) {
   EXPECT_FLOAT_EQ(out[1].reading.c, 10.0f);
 }
 
+TEST(BalansunTemperatureLogic, AutoSlotSkipsProbePinnedToOtherSlot) {
+  BalansunTempSlotConfig cfg[2] = {};
+  cfg[0].enabled = true;  // auto
+  cfg[1].enabled = true;
+  cfg[1].address = 0x28AA;  // pinned to bus[0]
+  BalansunTempBusReading bus[2] = {};
+  bus[0].c = 10.0f;
+  bus[0].valid = true;
+  bus[0].address = 0x28AA;
+  bus[1].c = 50.0f;
+  bus[1].valid = true;
+  bus[1].address = 0x28BB;
+  BalansunTempSlotState out[2] = {};
+  balansun_temp_logic_map_bus_to_slots(bus, 2, cfg, out);
+  EXPECT_EQ(out[0].reading.address, 0x28BBu);
+  EXPECT_EQ(out[1].reading.address, 0x28AAu);
+  EXPECT_EQ(balansun_temp_logic_primary_slot(out), 0);
+  EXPECT_FLOAT_EQ(balansun_temp_logic_primary_c(out), 50.0f);
+}
+
 TEST(BalansunTemperatureLogic, AutoBindAndMissingAddress) {
   BalansunTempSlotConfig cfg[2] = {};
   cfg[0].enabled = true;

@@ -5,6 +5,7 @@
 #include "balansun_persistence.h"
 #include "balansun_psram.h"
 #include "balansun_config_store.h"
+#include "balansun_actions_json_nvs.h"
 #include "storage_eeprom_arduino_backend.h"
 #include "storage_eeprom_extension.h"
 #include "storage_eeprom_layout.h"
@@ -462,6 +463,14 @@ static int eeprom_read_extension(int address) {
   auto &be = storage_eeprom_arduino_backend();
   address = storage_eeprom_extension_read(
       address, be, fields, [](int a) { return balansun_mains_profile_read_from_eeprom(a); });
+  if (!fields.actionsJsonPresent) {
+    // Current images keep only an empty marker in EEPROM; the JSON lives in its own NVS key.
+    std::string json;
+    if (balansun_actions_json_nvs_load(json) && !json.empty()) {
+      fields.actionsJson = json;
+      fields.actionsJsonPresent = true;
+    }
+  }
   extension_fields_to_globals(fields);
   if (fields.actionsJsonPresent && !fields.actionsJson.empty()) {
     String err;
@@ -484,6 +493,15 @@ static int eeprom_write_extension(int address) {
         return out;
       },
       &truncated);
+  if (!truncated) {
+    // The actions JSON is not in the EEPROM tail: save it to its own NVS key. A set that could
+    // not be serialized (too large) or saved must fail the persist, not vanish at reboot.
+    if (!fields.actionsJsonPresent ||
+        !balansun_actions_json_nvs_save(fields.actionsJson.data(), fields.actionsJson.size())) {
+      Serial.println("WARNING: actions JSON not saved (too large or NVS full)");
+      truncated = true;
+    }
+  }
   RomPersistTruncated = truncated;
   if (truncated) {
     Serial.println("WARNING: EEPROM config over capacity — trailing settings not saved");
@@ -1067,10 +1085,12 @@ void loadConfigFromEeprom() {
   // --- Actions: count in fixed block; channel config in extension JSON (0xE220) ---
   NbActions = EEPROM.readUShort(address);
   address += sizeof(unsigned short);
+  // Defaults first: the extension's temperature block then restores the saved slots (enable,
+  // labels, pinned addresses) instead of being overwritten by them.
+  balansun_temperature_init_defaults();
   address = eeprom_read_extension(address);
   balansun_pins_migrate_eeprom_load();
   balansun_pins_apply_boot();
-  balansun_temperature_init_defaults();
   balansun_mains_profile_init_from_eeprom();
   time_settings_nvs_load();
   Calibration(address);
@@ -1141,6 +1161,13 @@ int persistConfigToEeprom() {
   address += sizeof(unsigned short);
   address = eeprom_write_extension(address);
   Calibration(address);
+  if (RomPersistTruncated) {
+    // Committing a cut image would drop the trailing blocks (API tokens, Victron, ...) at the next
+    // boot: keep the previous flash image and report the failure to the caller.
+    Serial.println(F("EEPROM config over capacity — settings not saved to flash"));
+    Debug.println(F("EEPROM config over capacity — settings not saved to flash"));
+    return -1;
+  }
   balansun_config_store_mark_params_dirty();
   if (!balansun_config_store_commit(EEPROM.getDataPtr(), EEPROM.length(), kBalansunConfigDomainAll)) {
     Serial.println(F("EEPROM config store commit failed — settings not saved to flash"));

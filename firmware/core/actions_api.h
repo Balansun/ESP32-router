@@ -24,7 +24,8 @@ bool api_action_patch_one_object(int index, JsonObject patch, String& err);
 bool api_action_patch_collection_batch(const String& body, String& err);
 bool api_action_patch_collection_batch_object(JsonObject root, String& err);
 
-void api_action_persist_and_init_gpio();
+/** Persists config + actions, then re-inits action GPIOs; false when nothing was saved to flash. */
+bool api_action_persist_and_init_gpio();
 
 /** EEPROM extension tail: full actions config as JSON (schema 4). */
 size_t balansun_actions_eeprom_json_scratch_cap();

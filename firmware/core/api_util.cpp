@@ -293,13 +293,17 @@ static bool api_session_header_valid(const String &header) {
 static bool api_auth_ap_clear_http_password(WebServer &server) {
   if (server.method() != HTTP_PUT) return false;
   if (server.uri() != "/api/v1/system/http-auth") return false;
-  if (!server.hasArg("plain") && api_http_plain_body_length() == 0) return false;
-  String body;
-  if (!api_http_take_plain_body(body) && server.hasArg("plain")) {
-    body = server.arg("plain");
-  }
+  // Peek only: taking the stored body would free it, leaving the handler nothing to parse.
   JsonDocument doc;
-  if (deserializeJson(doc, body)) return false;
+  const size_t storedLen = api_http_plain_body_length();
+  const char *stored = api_http_plain_body_data();
+  if (storedLen > 0 && stored != nullptr) {
+    if (deserializeJson(doc, stored, storedLen)) return false;
+  } else if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    if (deserializeJson(doc, server.arg("plain"))) return false;
+  } else {
+    return false;
+  }
   if (doc["password"].isNull()) return false;
   const char *pw = doc["password"] | "";
   return pw[0] == '\0';

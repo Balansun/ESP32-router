@@ -85,7 +85,7 @@ bool jsy_source_active() {
 void sample_zero_cross_window() {
   g_last_zc_sample_ms = 0;
   g_zc_poll_edges_sec = 0;
-  g_zc_poll_prev_level = digitalRead(kZeroCrossGpio);
+  g_zc_poll_prev_level = digitalRead(g_pins.zero_cross);
   const unsigned long start = millis();
   while ((millis() - start) < 1100UL) {
     balansun_hw_presence_tick(millis());
@@ -99,7 +99,7 @@ void append_zero_cross_item(JsonObject o) {
   const bool zc_ok = g_zc_edges_per_sec >= kZcEdgesMinPerSec;
   write_item(o, "zero_cross", "zero_cross", zc_ok ? state_ok() : state_missing(),
              zc_ok ? "Mains zero-cross detected" : "No zero-cross edges on GPIO (check Z-C wiring)",
-             kZeroCrossGpio);
+             g_pins.zero_cross);
 #endif
 }
 
@@ -111,7 +111,7 @@ void append_triac_item(JsonObject o) {
              triac_ok ? "Triac timing synchronized to mains"
                       : (zc_ok ? "Triac dimmer idle until zero-cross sync"
                                : "Triac regulation paused without zero-cross"),
-             kTriacDimGpio);
+             g_pins.triac_dim);
 #endif
 }
 
@@ -185,7 +185,8 @@ void balansun_hw_presence_tick(unsigned long now_ms) {
   }
 #ifndef METER_ONLY_BUILD
   if (!g_zc_isr_attached) {
-    const int lvl = digitalRead(kZeroCrossGpio);
+    // Poll the configured pin (pin_zero_cross): the interrupt is attached on it too.
+    const int lvl = digitalRead(g_pins.zero_cross);
     if (lvl == HIGH && g_zc_poll_prev_level == LOW && g_zc_poll_edges_sec < 60000) {
       g_zc_poll_edges_sec++;
     }

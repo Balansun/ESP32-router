@@ -110,9 +110,10 @@ void balansun_setup(void) {
   startMillis = millis();
   previousLEDsMillis = startMillis;
 
-  pinMode(kZeroCrossGpio, INPUT_PULLDOWN);
-  pinMode(kTriacDimGpio, OUTPUT);
-  digitalWrite(kTriacDimGpio, LOW);
+  // g_pins holds the board defaults here; balansun_pins_apply_boot() moves to the stored map.
+  pinMode(g_pins.zero_cross, INPUT_PULLDOWN);
+  pinMode(g_pins.triac_dim, OUTPUT);
+  digitalWrite(g_pins.triac_dim, LOW);
 
   balansun_watchdog_init();
 

@@ -293,13 +293,13 @@ void handle_put_system_backup() {
     bool configApplied = false;
     auto rollback = [&]() {
       String restoreErr;
-      if (configApplied && !cfgSnapDoc.overflowed() &&
-          !config_apply_from_json(cfgSnap, false, restoreErr)) {
-        Serial.println(String(F("backup rollback: config incomplete: ")) + restoreErr);
-      }
+      // Bindings first: a Pmqtt snapshot is validated against the bindings in place.
       if (PmqttBindingsJson != bindingsBefore) {
         PmqttBindingsJson = bindingsBefore;
         pmqtt_bindings_invalidate_cache();
+      }
+      if (configApplied && !cfgSnapDoc.overflowed() && !config_restore_snapshot(cfgSnap, restoreErr)) {
+        Serial.println(String(F("backup rollback: config incomplete: ")) + restoreErr);
       }
       if (nbActionsBefore == 0) {
         NbActions = 0;

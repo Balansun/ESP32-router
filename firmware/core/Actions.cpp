@@ -113,7 +113,11 @@ void Action::apply_regulation(float Pw, int wall_decihours, float Temperature) {
   if (valide && Idx > 0 && (OverrideState == ACTION_OVERRIDE_ON || OverrideState == ACTION_OVERRIDE_OFF)) {
     bool wantOn = OverrideState == ACTION_OVERRIDE_ON;
     if (Host == "localhost") {
-      if (wantOn) {
+      if (Actif == kModePwm) {
+        // pinMode() would route the pin back to plain GPIO and drop the LEDC attach made in
+        // InitGpio(), so regulation duty could not reach the load once the override ends.
+        apply_pwm_from_triac_delay_f(wantOn ? 0.0f : 100.0f);
+      } else if (wantOn) {
         pinMode(GpioOn, OUTPUT);
         digitalWrite(GpioOn, OutOn);
       } else {

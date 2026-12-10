@@ -71,11 +71,32 @@ TEST(StorageEepromExtension, ReportsNoTruncationWhenItFits) {
   EXPECT_FALSE(truncated);
 }
 
-TEST(StorageEepromExtension, ReportsTruncationWhenOverCapacity) {
-  RamEepromBackend ram(512);  // small capacity to force overflow
+TEST(StorageEepromExtension, ActionsJsonKeepsOnlyMarkerInEeprom) {
+  RamEepromBackend ram;
   EepromExtensionFields in;
   in.actionsJsonPresent = true;
-  in.actionsJson = std::string(2000, 'x');  // far exceeds 512-byte backend
+  in.actionsJson = std::string(2500, 'x');  // would not fit the tail with the other blocks
+  in.apiAccessTokenCount = 1;
+  in.apiAccessTokens[0].id = 3;
+  in.apiAccessTokens[0].label = "after-actions";
+  in.apiAccessTokens[0].token_hex =
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  bool truncated = true;
+  const int endWrite = storage_eeprom_extension_write(1507, ram, in, nullptr, &truncated);
+  EXPECT_FALSE(truncated);
+
+  EepromExtensionFields out;
+  const int endRead = storage_eeprom_extension_read(1507, ram, out);
+  EXPECT_EQ(endRead, endWrite);
+  EXPECT_FALSE(out.actionsJsonPresent);  // the caller loads the JSON from NVS
+  EXPECT_TRUE(out.actionsJson.empty());
+  EXPECT_EQ(out.apiAccessTokenCount, 1);
+  EXPECT_EQ(out.apiAccessTokens[0].label, "after-actions");
+}
+
+TEST(StorageEepromExtension, ReportsTruncationWhenOverCapacity) {
+  RamEepromBackend ram(256);  // below the ~300-byte default parameter stream
+  EepromExtensionFields in;
   bool truncated = false;
   const int end = storage_eeprom_extension_write(0, ram, in, nullptr, &truncated);
   EXPECT_TRUE(truncated);

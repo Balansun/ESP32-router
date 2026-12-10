@@ -359,22 +359,56 @@ void handle_put_system_arduino_ota() {
 }
 
 namespace {
-// Brute-force brake: after kLoginMaxFailures wrong passwords, refuse logins for kLoginLockoutMs.
+// Brute-force brake, per client address: after kLoginMaxFailures wrong passwords that address is
+// refused for kLoginLockoutMs. Other clients (and the right password from them) are unaffected,
+// so a device retrying a stale password cannot lock the owner out.
 constexpr uint8_t kLoginMaxFailures = 5;
 constexpr unsigned long kLoginLockoutMs = 60000UL;
-uint8_t g_loginFailures = 0;
-unsigned long g_loginLockedSinceMs = 0;
-bool g_loginLocked = false;
+constexpr int kLoginTrackedClients = 8;
+struct LoginClientState {
+  uint32_t ip = 0;
+  uint8_t failures = 0;  // 0 = free slot
+  bool locked = false;
+  unsigned long lastMs = 0;  // last failure (start of the lockout once locked)
+};
+LoginClientState g_loginClients[kLoginTrackedClients];
+
+LoginClientState *login_client_find(uint32_t ip) {
+  for (LoginClientState &c : g_loginClients) {
+    if (c.failures > 0 && c.ip == ip) return &c;
+  }
+  return nullptr;
+}
+
+/** Free slot first, else the oldest unlocked one, else the oldest lockout. */
+LoginClientState &login_client_claim(uint32_t ip) {
+  LoginClientState *pick = nullptr;
+  for (LoginClientState &c : g_loginClients) {
+    if (c.failures == 0) {
+      pick = &c;
+      break;
+    }
+    if (!pick || (pick->locked && !c.locked) ||
+        (pick->locked == c.locked && static_cast<long>(c.lastMs - pick->lastMs) < 0)) {
+      pick = &c;
+    }
+  }
+  *pick = LoginClientState{};
+  pick->ip = ip;
+  return *pick;
+}
 }  // namespace
 
 void handle_post_auth_login() {
-  if (g_loginLocked) {
-    if (millis() - g_loginLockedSinceMs < kLoginLockoutMs) {
+  const uint32_t clientIp = static_cast<uint32_t>(server.client().remoteIP());
+  LoginClientState *client = login_client_find(clientIp);
+  if (client && client->locked) {
+    if (millis() - client->lastMs < kLoginLockoutMs) {
       api_error(server, 429, "too_many_attempts", "Too many failed logins; retry in a minute");
       return;
     }
-    g_loginLocked = false;
-    g_loginFailures = 0;
+    *client = LoginClientState{};  // lockout over: count again from zero
+    client = nullptr;
   }
   JsonDocument doc;
   if (!api_deserialize_json_body(server, doc, kHttpAuthBodyMax, false)) return;
@@ -388,14 +422,13 @@ void handle_post_auth_login() {
     return;
   }
   if (!api_session_validate_password(pw)) {
-    if (++g_loginFailures >= kLoginMaxFailures) {
-      g_loginLocked = true;
-      g_loginLockedSinceMs = millis();
-    }
+    LoginClientState &c = client ? *client : login_client_claim(clientIp);
+    c.lastMs = millis();
+    if (++c.failures >= kLoginMaxFailures) c.locked = true;
     api_error(server, 401, "unauthorized", "Invalid password");
     return;
   }
-  g_loginFailures = 0;
+  if (client) *client = LoginClientState{};
   String token;
   if (!api_session_issue(token)) {
     api_error(server, 500, "internal_error", "failed to create session");

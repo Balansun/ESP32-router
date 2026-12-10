@@ -170,11 +170,11 @@ void api_action_append_live_state(JsonArray out) {
     cin.cap_hit = (i >= 0 && i < kMaxRoutingActions) ? actionCapHit[i] : false;
     cin.heater_backoff = heaterLoadBackoffActive;
     cin.is_remote_host = (act.Host.length() > 0 && act.Host != "localhost");
+    // Same temperature-aware schedule as the regulation runtime uses for every output.
+    cin.schedule_type = act.current_triac_schedule_type(wall_clock_decihours, temperature);
     if (i == 0) {
-      cin.schedule_type = act.current_triac_schedule_type(wall_clock_decihours, temperature);
       o["triac_open_percent"] = TriacGetOpenPercent();
     } else {
-      cin.schedule_type = act.schedule_type_at(wall_clock_decihours);
       o["on"] = act.On;
     }
     const BalansunChannelStateResult cs = balansun_channel_state_compute(cin);
@@ -287,10 +287,43 @@ static bool jsonToLine(JsonVariant v, int index, String& line, String& err) {
   return buildLineFromJson(o, index, line, err);
 }
 
-void api_action_persist_and_init_gpio() {
-  persistConfigToEeprom();
+bool api_action_persist_and_init_gpio() {
+  const bool saved = persistConfigToEeprom() >= 0;
   balansun_init_action_gpios();
+  return saved;
 }
+
+namespace {
+/** Stored actions before an API change: put back when the change cannot be saved to flash. */
+struct ActionsSnapshot {
+  String json;
+  int count = 0;
+};
+
+ActionsSnapshot actions_snapshot() {
+  ActionsSnapshot s;
+  s.json = balansun_actions_serialize_eeprom_json();
+  s.count = NbActions;
+  return s;
+}
+
+/**
+ * Saves the changed actions. When they cannot be saved (too large for storage, flash error), the
+ * previous set is put back so the outputs never run actions that are gone after a reboot.
+ */
+bool actions_persist_or_restore(const ActionsSnapshot &before, String &err) {
+  if (api_action_persist_and_init_gpio()) return true;
+  String restoreErr;
+  if (before.count == 0) {
+    NbActions = 0;
+  } else if (!balansun_actions_load_eeprom_json(before.json, restoreErr)) {
+    Serial.println(String(F("actions restore incomplete: ")) + restoreErr);
+  }
+  balansun_init_action_gpios();
+  err = "actions not saved to flash (too large for storage or write failed)";
+  return false;
+}
+}  // namespace
 
 String balansun_actions_serialize_eeprom_json() {
   char *scratch = balansun_actions_eeprom_json_scratch();
@@ -329,11 +362,11 @@ bool api_action_put_one_object(int index, JsonObject obj, String& err) {
   }
   String line;
   if (!jsonToLine(obj, index, line, err)) return false;
+  const ActionsSnapshot before = actions_snapshot();
   load_channels[index].parse_from_wire(line);
   apply_regulationCoeffsFromJson(index, obj);
   if (index + 1 > NbActions) NbActions = index + 1;
-  api_action_persist_and_init_gpio();
-  return true;
+  return actions_persist_or_restore(before, err);
 }
 
 static bool apply_actions_collection_object(JsonObject doc, String &err) {
@@ -360,9 +393,14 @@ static bool apply_actions_collection_object(JsonObject doc, String &err) {
     return false;
   }
   const int newCount = (int)ar.size();
+  // Validate every entry before assigning any: a rejected request leaves all channels as they were.
   for (int i = 0; i < newCount; i++) {
     String line;
     if (!jsonToLine(ar[i], i, line, err)) return false;
+  }
+  for (int i = 0; i < newCount; i++) {
+    String line;
+    jsonToLine(ar[i], i, line, err);  // validated above
     load_channels[i].parse_from_wire(line);
     apply_regulationCoeffsFromJson(i, ar[i].as<JsonObject>());
   }
@@ -382,12 +420,10 @@ static bool apply_actions_collection_json(const String &body, String &err) {
 }
 
 bool api_action_apply_collection_object(JsonObject actionsRoot, String &err, bool persistNow) {
+  const ActionsSnapshot before = persistNow ? actions_snapshot() : ActionsSnapshot{};
   if (!apply_actions_collection_object(actionsRoot, err)) return false;
-  if (persistNow) {
-    api_action_persist_and_init_gpio();
-  } else {
-    balansun_init_action_gpios();
-  }
+  if (persistNow) return actions_persist_or_restore(before, err);
+  balansun_init_action_gpios();
   return true;
 }
 
@@ -400,6 +436,7 @@ bool api_action_apply_collection_sparse(JsonObject actionsRoot, String &err, boo
     return false;
   }
   JsonArray ar = actionsRoot["actions"].as<JsonArray>();
+  // Validate every entry before assigning any: a rejected request leaves all channels as they were.
   for (JsonVariant v : ar) {
     if (!v.is<JsonObject>()) {
       err = "expected object";
@@ -413,22 +450,26 @@ bool api_action_apply_collection_sparse(JsonObject actionsRoot, String &err, boo
     }
     String line;
     if (!jsonToLine(o, index, line, err)) return false;
+  }
+  const ActionsSnapshot before = persistNow ? actions_snapshot() : ActionsSnapshot{};
+  for (JsonVariant v : ar) {
+    JsonObject o = v.as<JsonObject>();
+    const int index = o["index"] | -1;
+    String line;
+    jsonToLine(o, index, line, err);  // validated above
     load_channels[index].parse_from_wire(line);
     apply_regulationCoeffsFromJson(index, o);
     if (index + 1 > NbActions) NbActions = index + 1;
   }
-  if (persistNow) {
-    api_action_persist_and_init_gpio();
-  } else {
-    balansun_init_action_gpios();
-  }
+  if (persistNow) return actions_persist_or_restore(before, err);
+  balansun_init_action_gpios();
   return true;
 }
 
 bool api_action_put_collection(const String &body, String &err) {
+  const ActionsSnapshot before = actions_snapshot();
   if (!apply_actions_collection_json(body, err)) return false;
-  api_action_persist_and_init_gpio();
-  return true;
+  return actions_persist_or_restore(before, err);
 }
 
 bool balansun_actions_load_eeprom_json(const String &json, String &err) {
@@ -497,10 +538,10 @@ bool api_action_patch_one_object(int index, JsonObject pobj, String& err) {
   }
   String line;
   if (!jsonToLine(cur.as<JsonVariant>(), index, line, err)) return false;
+  const ActionsSnapshot before = actions_snapshot();
   load_channels[index].parse_from_wire(line);
   apply_regulationCoeffsFromJson(index, pobj);
-  api_action_persist_and_init_gpio();
-  return true;
+  return actions_persist_or_restore(before, err);
 }
 
 bool api_action_patch_collection_batch(const String& body, String& err) {

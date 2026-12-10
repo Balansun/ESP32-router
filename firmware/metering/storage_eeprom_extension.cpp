@@ -615,25 +615,14 @@ int storage_eeprom_extension_write(int address, IEepromBackend &eeprom, const Ee
     eeprom.writeULong(address, fields.tempoRteLastFetchEpoch);
     address += static_cast<int>(sizeof(uint32_t));
   }
-  // Block: kEepromActionsJsonMagic
-  if (address + 2 <= cap && fields.actionsJsonPresent && !fields.actionsJson.empty()) {
-    std::string json = fields.actionsJson;
-    if (json.length() > static_cast<size_t>(kEepromActionsJsonMax)) {
-      json = json.substr(0, static_cast<size_t>(kEepromActionsJsonMax));
-    }
+  // Block: kEepromActionsJsonMagic — the JSON itself goes to its own NVS key (the caller saves it:
+  // it can outgrow this tail); an empty string here marks that copy. Legacy images hold the JSON.
+  if (fields.actionsJsonPresent && !fields.actionsJson.empty()) {
+    if (address + 3 > cap) { trunc = true; goto done; }
     eeprom.writeUShort(address, kEepromActionsJsonMagic);
     address += static_cast<int>(sizeof(uint16_t));
-    if (address < cap) {
-      // Clamp to remaining capacity (reserve 1 byte for the trailing NUL) so the address
-      // never runs past the backing store; report truncation if the JSON had to be cut.
-      const int remaining = cap - address - 1;
-      if (remaining < static_cast<int>(json.length())) {
-        json = json.substr(0, remaining > 0 ? static_cast<size_t>(remaining) : 0);
-        trunc = true;
-      }
-      eeprom.writeString(address, json);
-      address += static_cast<int>(json.length() + 1);
-    }
+    eeprom.writeString(address, std::string());
+    address += 1;
   }
   address = balansun_regulation_persist_write(address, eeprom, fields);
   address = balansun_ha_site_persist_write(address, eeprom, fields);

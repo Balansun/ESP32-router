@@ -152,6 +152,7 @@ void balansun_config_store_wipe(void) {
       prefs.remove(d[i].key);
     }
     prefs.remove("pmqtt_bind");
+    prefs.remove("actions_json");
     prefs.end();
   }
   erase_legacy_eeprom_nvs_namespace();

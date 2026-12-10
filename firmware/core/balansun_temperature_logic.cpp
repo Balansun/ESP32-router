@@ -36,25 +36,21 @@ void balansun_temp_logic_map_bus_to_slots(const BalansunTempBusReading *bus, int
     out[s].config = configs[s];
     out[s].reading = {};
     out[s].primary = false;
-    if (!configs[s].enabled) continue;
-    int match = -1;
-    if (configs[s].address != 0) {
+  }
+  // Pass 0 binds pinned slots and marks their probes used; pass 1 gives auto slots the probes
+  // left, so an auto slot never takes a probe pinned to another slot.
+  for (int pass = 0; pass < 2; pass++) {
+    for (int s = 0; s < kBalansunTempMaxSensors; s++) {
+      const bool pinned = configs[s].address != 0;
+      if (!configs[s].enabled || pinned != (pass == 0)) continue;
       for (int b = 0; b < bus_count; b++) {
-        if (bus[b].address == configs[s].address) {
-          match = b;
-          break;
-        }
-      }
-    } else {
-      for (int b = 0; b < bus_count; b++) {
-        if (!bus_used[b]) {
-          match = b;
+        if (pinned ? bus[b].address == configs[s].address : !bus_used[b]) {
+          out[s].reading = bus[b];
           bus_used[b] = true;
           break;
         }
       }
     }
-    if (match >= 0) out[s].reading = bus[match];
   }
   const int primary = balansun_temp_logic_primary_slot(out);
   if (primary >= 0) out[primary].primary = true;

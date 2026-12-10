@@ -116,7 +116,10 @@ void handle_post_fleet_import() {
   const bool dry_run = doc["dry_run"] | false;
   if (!doc["config"].isNull()) {
     String err;
-    if (!config_apply_from_json(doc["config"].as<JsonObject>(), false, err)) {
+    // A dry run only validates: the running config is restored before answering.
+    const bool ok = dry_run ? config_validate_from_json(doc["config"].as<JsonObject>(), false, err)
+                            : config_apply_from_json(doc["config"].as<JsonObject>(), false, err);
+    if (!ok) {
       api_error(server, 400, "validation", err.c_str());
       return;
     }
@@ -128,7 +131,10 @@ void handle_post_fleet_import() {
       return;
     }
   }
-  if (!dry_run) persistConfigToEeprom();
+  if (!dry_run && persistConfigToEeprom() < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; settings not saved to flash");
+    return;
+  }
   JsonDocument o;
   o["ok"] = true;
   o["dry_run"] = dry_run;

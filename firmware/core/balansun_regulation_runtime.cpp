@@ -118,9 +118,9 @@ void balansun_apply_surplus_regulation(void) {
       sched.periods[p].temp_max = act.temp_max[p];
     }
 
-    uint8_t schedule_type = act.schedule_type_at(wall_clock_decihours);
+    // Temperature-aware for every local output: a period outside its temp_inf/temp_sup band is inactive.
+    const uint8_t schedule_type = act.current_triac_schedule_type(wall_clock_decihours, temperature);
     if (i == 0) {
-      schedule_type = act.current_triac_schedule_type(wall_clock_decihours, temperature);
       triac_schedule_type = schedule_type;
       triac_ceiling_percent = actions_logic_threshold_max(sched, wall_clock_decihours);
     }
