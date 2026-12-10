@@ -358,7 +358,24 @@ void handle_put_system_arduino_ota() {
   RequestReboot(500);
 }
 
+namespace {
+// Brute-force brake: after kLoginMaxFailures wrong passwords, refuse logins for kLoginLockoutMs.
+constexpr uint8_t kLoginMaxFailures = 5;
+constexpr unsigned long kLoginLockoutMs = 60000UL;
+uint8_t g_loginFailures = 0;
+unsigned long g_loginLockedSinceMs = 0;
+bool g_loginLocked = false;
+}  // namespace
+
 void handle_post_auth_login() {
+  if (g_loginLocked) {
+    if (millis() - g_loginLockedSinceMs < kLoginLockoutMs) {
+      api_error(server, 429, "too_many_attempts", "Too many failed logins; retry in a minute");
+      return;
+    }
+    g_loginLocked = false;
+    g_loginFailures = 0;
+  }
   JsonDocument doc;
   if (!api_deserialize_json_body(server, doc, kHttpAuthBodyMax, false)) return;
   if (doc["password"].isNull()) {
@@ -371,9 +388,14 @@ void handle_post_auth_login() {
     return;
   }
   if (!api_session_validate_password(pw)) {
+    if (++g_loginFailures >= kLoginMaxFailures) {
+      g_loginLocked = true;
+      g_loginLockedSinceMs = millis();
+    }
     api_error(server, 401, "unauthorized", "Invalid password");
     return;
   }
+  g_loginFailures = 0;
   String token;
   if (!api_session_issue(token)) {
     api_error(server, 500, "internal_error", "failed to create session");
@@ -401,6 +423,10 @@ void handle_put_time() {
   if (!doc["ntp1"].isNull()) TimeNtp1 = doc["ntp1"].as<String>();
   if (!doc["ntp2"].isNull()) TimeNtp2 = doc["ntp2"].as<String>();
   configTzTime(TimeTz.c_str(), TimeNtp1.c_str(), TimeNtp2.c_str());
+  if (persistConfigToEeprom() < 0) {
+    api_error(server, 500, "eeprom_error", "EEPROM commit failed; time settings not saved to flash");
+    return;
+  }
   api_send_json(server, 200, "{\"ok\":true}");
 }
 

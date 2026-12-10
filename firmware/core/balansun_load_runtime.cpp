@@ -64,7 +64,7 @@ void Action::apply_pwm_from_triac_delay_f(float triac_delay_percent_f) {
   if (OutOn == 1) vout = 255 - vout;
   if (vout < 0) vout = 0;
   if (vout > 255) vout = 255;
-  ledcWrite(GpioOn, vout);
+  ledcWrite(Idx + 2, vout);  // arduino-esp32 2.x: channel attached in InitGpio(), not the pin
   On = vout > 0;
 }
 

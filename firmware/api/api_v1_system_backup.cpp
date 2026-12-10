@@ -9,6 +9,7 @@
 #include "balansun_config_defaults_logic.h"
 #include "balansun_api_caps.h"
 #include "balansun_hw_profile.h"
+#include "metering/pmqtt_bindings.h"
 
 #include <string>
 
@@ -141,7 +142,52 @@ void backup_build_actions_section(JsonObject actions, const BalansunHwCaps &caps
   }
 }
 
+/** Wi-Fi / time / API state, so a rejected restore can put it back. */
+struct BackupNetSnapshot {
+  String ssid_;
+  String password_;
+  String tz;
+  String ntp1;
+  String ntp2;
+  String httpPw;
+  ApiAccessTokenEntry tokens[kApiAccessTokenMax];
+  int tokenCount = 0;
+
+  void take() {
+    ssid_ = ssid.c_str();
+    password_ = password.c_str();
+    tz = TimeTz.c_str();
+    ntp1 = TimeNtp1.c_str();
+    ntp2 = TimeNtp2.c_str();
+    httpPw = httpApiPassword.c_str();
+    api_access_tokens_to_eeprom(tokens, tokenCount);
+  }
+
+  void restore() const {
+    ssid = ssid_;
+    password = password_;
+    TimeTz = tz;
+    TimeNtp1 = ntp1;
+    TimeNtp2 = ntp2;
+    httpApiPassword = httpPw;
+    api_access_tokens_load(tokens, tokenCount);
+  }
+};
+
 bool backup_apply_wifi_time_api(JsonObject doc, String &err, bool require_wifi) {
+  // Validate Wi-Fi before changing anything; undo time/Wi-Fi if the API block is rejected.
+  if (!doc["wifi"].isNull()) {
+    const char *checkSsid = doc["wifi"]["ssid"] | "";
+    if (strlen(checkSsid) == 0) {
+      err = "wifi.ssid required";
+      return false;
+    }
+  } else if (require_wifi) {
+    err = "wifi required";
+    return false;
+  }
+  BackupNetSnapshot before;
+  before.take();
   if (!doc["time"].isNull()) {
     JsonObject timeObj = doc["time"].as<JsonObject>();
     if (!timeObj["tz"].isNull()) TimeTz = timeObj["tz"].as<String>();
@@ -162,7 +208,10 @@ bool backup_apply_wifi_time_api(JsonObject doc, String &err, bool require_wifi) 
     return false;
   }
   if (!doc["api"].isNull()) {
-    if (!backup_apply_api_block(doc["api"].as<JsonObject>(), err)) return false;
+    if (!backup_apply_api_block(doc["api"].as<JsonObject>(), err)) {
+      before.restore();
+      return false;
+    }
   }
   return true;
 }
@@ -232,12 +281,41 @@ void handle_put_system_backup() {
       return;
     }
 
+    // Sections apply one after another: snapshot config and actions so a later rejected section
+    // (actions, Wi-Fi/time/API) does not leave a half-restored router behind.
+    BalansunJsonDoc cfgSnapPool = balansun_json_doc_alloc(caps.config_export_json_cap);
+    JsonDocument &cfgSnapDoc = cfgSnapPool;
+    JsonObject cfgSnap = cfgSnapDoc.to<JsonObject>();
+    api_append_config_object(cfgSnap);
+    const String bindingsBefore = PmqttBindingsJson;
+    const String actionsBefore = balansun_actions_serialize_eeprom_json();
+    const int nbActionsBefore = NbActions;
+    bool configApplied = false;
+    auto rollback = [&]() {
+      String restoreErr;
+      if (configApplied && !cfgSnapDoc.overflowed() &&
+          !config_apply_from_json(cfgSnap, false, restoreErr)) {
+        Serial.println(String(F("backup rollback: config incomplete: ")) + restoreErr);
+      }
+      if (PmqttBindingsJson != bindingsBefore) {
+        PmqttBindingsJson = bindingsBefore;
+        pmqtt_bindings_invalidate_cache();
+      }
+      if (nbActionsBefore == 0) {
+        NbActions = 0;
+      } else if (!balansun_actions_load_eeprom_json(actionsBefore, restoreErr)) {
+        Serial.println(String(F("backup rollback: actions incomplete: ")) + restoreErr);
+      }
+      balansun_init_action_gpios();
+    };
+
     if (!doc["config"].isNull()) {
       const bool fullConfig = !sparse;
       if (!config_apply_from_json(doc["config"].as<JsonObject>(), fullConfig, err)) {
         api_error(server, 400, "validation", err.c_str());
         return;
       }
+      configApplied = true;
       balansun_config_audit_record("/api/v1/system/backup", doc["config"].as<JsonObject>());
     }
 
@@ -245,12 +323,14 @@ void handle_put_system_backup() {
       const bool ok = sparse ? api_action_apply_collection_sparse(doc["actions"].as<JsonObject>(), err, false)
                              : api_action_apply_collection_object(doc["actions"].as<JsonObject>(), err, false);
       if (!ok) {
+        rollback();
         api_error(server, 400, "validation", err.c_str());
         return;
       }
     }
 
     if (!backup_apply_wifi_time_api(doc.as<JsonObject>(), err, true)) {
+      rollback();
       api_error(server, 400, "validation", err.c_str());
       return;
     }

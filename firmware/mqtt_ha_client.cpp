@@ -372,7 +372,13 @@ void callback(char *topic, byte *payload, unsigned int length) {
     return;
   }
   if (cmd == "max_routed_w/set") {
-    maxRoutedW = static_cast<uint16_t>(msg.toInt());
+    char *end = nullptr;
+    const long w = strtol(msg.c_str(), &end, 10);
+    if (msg.length() == 0 || end == nullptr || *end != '\0' || w < 0 || w > 20000) {
+      mqttPublishError(topicStr, "max_routed_w must be an integer 0..20000");
+      return;
+    }
+    maxRoutedW = static_cast<uint16_t>(w);
     persistence_request_config_deferred();
     return;
   }

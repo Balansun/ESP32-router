@@ -97,9 +97,8 @@ void IRAM_ATTR balansun_phase_tick_isr() {
 void IRAM_ATTR balansun_half_cycle_tick_isr() {
   zc_sync_state -= 1;
   if (zc_sync_state < -5) zc_sync_state = -5;
-  if (zc_sync_state < 0) {
-    balansun_pulse_modes_tick_10ms();
-  }
+  // Pulse/relay channels tick every half-cycle, synced or not (ZC only keeps the state positive).
+  balansun_pulse_modes_tick_10ms();
 }
 
 #if CONFIG_IDF_TARGET_ESP32S3
@@ -179,11 +178,12 @@ static void balansun_triac_start_10ms_timer(void) {
 
 void balansun_triac_poll_hw(void) {
 #ifndef METER_ONLY_BUILD
-  if (!g_triac_request_timers) {
-    return;
-  }
+  // 10 ms tick drives load channels even on boards without a zero-cross signal.
   if (!g_triac_10ms_timer_running) {
     balansun_triac_start_10ms_timer();
+  }
+  if (!g_triac_request_timers) {
+    return;
   }
   if (!g_triac_phase_timer_running) {
     balansun_triac_start_phase_timer();

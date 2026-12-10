@@ -230,7 +230,10 @@ void DeviceToDiscover(String Name, String Unit, String Class, String Round, bool
     doc["state_class"] = "measurement";
   }
   if (Unit=="Wh"){
-      doc["state_class"] = whTotalIncreasing ? "total_increasing" : "measurement";
+      // HA rejects device_class energy + measurement; day counters reset at midnight, which
+      // total_increasing treats as a meter reset.
+      (void)whTotalIncreasing;
+      doc["state_class"] = "total_increasing";
   }
   doc["device_class"] = Class;
   doc["val_tpl"] = "{{ value_json." + Name + "|default(0)| round(" + Round + ") }}";

@@ -189,8 +189,15 @@ static bool config_validate_caps(JsonObject root, String &err) {
   return true;
 }
 
+static String victron_settings_fingerprint() {
+  return String(Source.c_str()) + '|' + String(victron_broker_ip) + '|' + String(VictronPortalId.c_str()) + '|' +
+         String(victron_battery_device_id) + '|' + String(VictronSurplusModeWire.c_str()) + '|' +
+         String(victron_grid_phases);
+}
+
 static bool config_apply_from_json_inner(JsonObject root, bool fullPut, bool checkCaps, String &err) {
   if (checkCaps && !config_validate_caps(root, err)) return false;
+  const String victronBefore = victron_settings_fingerprint();
   const char *keys[] = {"dhcp_on", "ip_fixed", "gateway", "subnet_mask", "dns", "source", "ext_peer_ip",
                        "ext_peer_port", "ext_peer_path", "ext_protocol", "enphase_user", "enphase_password",
                        "meter_channel", "enphase_serial",
@@ -584,9 +591,8 @@ static bool config_apply_from_json_inner(JsonObject root, bool fullPut, bool che
     }
   }
   if (!balansun_status_led_apply_config_json(root, err)) return false;
-  if (!root["victron_broker_ip"].isNull() || !root["victron_portal_id"].isNull() ||
-      !root["victron_battery_device_id"].isNull() || !root["victron_surplus_mode"].isNull() ||
-      !root["victron_grid_phases"].isNull() || !root["source"].isNull()) {
+  // Reconnect only on a real change: a re-sent or rolled-back value must not drop the GX link.
+  if (victron_settings_fingerprint() != victronBefore) {
     victron_gx_mqtt_reconnect();
   }
   return true;
@@ -603,6 +609,8 @@ bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
   api_append_config_object(snapCfg);
   const bool snapOk = !snap.overflowed();
   const String bindingsBefore = PmqttBindingsJson;
+  extern bool mqtt_ha_discovered;
+  const bool discoveredBefore = mqtt_ha_discovered;
   if (config_apply_from_json_inner(root, fullPut, false, err)) return true;
   if (snapOk) {
     String restoreErr;
@@ -616,6 +624,8 @@ bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
     PmqttBindingsJson = bindingsBefore;
     pmqtt_bindings_invalidate_cache();
   }
+  // The restored config equals the published one: no discovery republish needed.
+  if (snapOk) mqtt_ha_discovered = discoveredBefore;
   return false;
 }
 

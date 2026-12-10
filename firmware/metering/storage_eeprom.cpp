@@ -921,6 +921,9 @@ static EepromExtensionFields factory_extension_fields() {
 }
 
 void balansun_config_apply_factory_defaults(void) {
+  TimeTz = "CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00";
+  TimeNtp1 = "fr.pool.ntp.org";
+  TimeNtp2 = "time.nist.gov";
   ssid.clear();
   password.clear();
   dhcpOn = 1;
@@ -990,6 +993,30 @@ void balansun_config_apply_factory_defaults(void) {
 
 int persistConfigToEeprom();
 
+// Timezone / NTP servers live outside the fixed EEPROM layout: own NVS namespace, written only on change.
+static constexpr const char *kTimeNvsNamespace = "balansun_time";
+
+static void time_settings_nvs_load() {
+  Preferences prefs;
+  if (!prefs.begin(kTimeNvsNamespace, true)) return;
+  if (prefs.isKey("tz")) TimeTz = prefs.getString("tz").c_str();
+  if (prefs.isKey("ntp1")) TimeNtp1 = prefs.getString("ntp1").c_str();
+  if (prefs.isKey("ntp2")) TimeNtp2 = prefs.getString("ntp2").c_str();
+  prefs.end();
+}
+
+static void time_settings_nvs_save() {
+  Preferences prefs;
+  if (!prefs.begin(kTimeNvsNamespace, false)) return;
+  auto put = [&prefs](const char *key, const char *value) {
+    if (!prefs.isKey(key) || prefs.getString(key) != value) prefs.putString(key, value);
+  };
+  put("tz", TimeTz.c_str());
+  put("ntp1", TimeNtp1.c_str());
+  put("ntp2", TimeNtp2.c_str());
+  prefs.end();
+}
+
 void loadConfigFromEeprom() {
   int address = adr_ParaActions;
   eeprom_layout_key = EEPROM.readULong(address);
@@ -1045,6 +1072,7 @@ void loadConfigFromEeprom() {
   balansun_pins_apply_boot();
   balansun_temperature_init_defaults();
   balansun_mains_profile_init_from_eeprom();
+  time_settings_nvs_load();
   Calibration(address);
   bool actions_repaired = false;
   if (balansun_actions_sanitize_all(&actions_repaired) && actions_repaired) {
@@ -1119,6 +1147,7 @@ int persistConfigToEeprom() {
     Debug.println(F("EEPROM config store commit failed — settings not saved to flash"));
     return -1;
   }
+  time_settings_nvs_save();
   persistence_notify_flushed();
   return address;
 }

@@ -36,14 +36,22 @@ void IRAM_ATTR balansun_pulse_modes_tick_10ms(void) {
   extern int NbActions;
   for (int i = 0; i < NbActions && i < kRegulationActions; i++) {
     Action &act = load_channels[i];
+    // Manual ON/OFF overrides drive the GPIO from the regulation runtime; leave them alone here.
+    if (i > 0 && act.OverrideState != ACTION_OVERRIDE_AUTO) continue;
     const uint8_t mode = act.Actif;
+    // Closed by the runtime (no surplus, cap hit): StopOutputs() already set it off; stale pulse
+    // counts must not switch it back on.
+    if (i > 0 && mode != kModePwm && g_triac_delay_percent[i] >= 100) continue;
     switch (mode) {
       case kModeInactif:
         break;
       case kModeDecoupeOnoff:
         if (i == 0) {
-          phase_delay_ticks = 0;
-          balansun_triac_set_dim_level_isr(0);
+          // Phase-cut is timed by the ZC ISR; only hold the gate low on the internal clock.
+          if (zc_sync_state < 0) {
+            phase_delay_ticks = 0;
+            balansun_triac_set_dim_level_isr(0);
+          }
         } else if (g_triac_delay_percent[i] < 100) {
           act.relay_on_from_triac_delay(g_triac_delay_percent[i]);
         }

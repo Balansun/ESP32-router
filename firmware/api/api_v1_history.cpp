@@ -8,6 +8,7 @@
 #include "balansun_pwr_hist_limits.h"
 #include "balansun_temperature.h"
 #include "balansun_daily_energy_logic.h"
+#include "balansun_http_service.h"
 #include <cstring>
 #include <vector>
 
@@ -443,7 +444,7 @@ void handle_post_history_energy_daily_import() {
   eepromHistoryServicePendingCommit();
   for (int flushPass = 0; flushPass < 3; flushPass++) {
     delay(0);
-    server.handleClient();
+    balansun_http_pump_server(server, 1);  // guarded: no nested handleClient() from a handler
     eepromHistoryServicePendingCommit();
   }
   BalansunJsonDoc _balansunJsonPool4 = balansun_json_doc_alloc(512);
@@ -520,32 +521,32 @@ void handle_put_pwm() {
       return;
     }
   }
+  // Validate every field before assigning any, so a 400 leaves the PWM settings untouched.
   std::string errStd;
-  if (!doc["pwm_gpio"].isNull()) {
-    int g = (int)doc["pwm_gpio"];
-    if (!balansun_pwm_logic_validate_gpio(g, errStd)) {
-      api_error(server, 400, "validation", errStd.c_str());
-      return;
-    }
-    pwmGpio = g;
+  const bool hasGpio = !doc["pwm_gpio"].isNull();
+  const int newGpio = hasGpio ? (int)doc["pwm_gpio"] : pwmGpio;
+  if (hasGpio && !balansun_pwm_logic_validate_gpio(newGpio, errStd)) {
+    api_error(server, 400, "validation", errStd.c_str());
+    return;
   }
-  if (!doc["pwm_mode"].isNull()) {
+  const bool hasMode = !doc["pwm_mode"].isNull();
+  const char *newMode = hasMode ? doc["pwm_mode"].as<const char *>() : nullptr;
+  if (hasMode) {
     PwmMode mode;
-    const char *ms = doc["pwm_mode"].as<const char *>();
-    if (!balansun_pwm_logic_parse_mode(ms, mode, errStd)) {
+    if (!balansun_pwm_logic_parse_mode(newMode, mode, errStd)) {
       api_error(server, 400, "validation", errStd.c_str());
       return;
     }
-    pwmMode = ms;
   }
-  if (!doc["pwm_duty_percent"].isNull()) {
-    int d = (int)doc["pwm_duty_percent"];
-    if (d < 0 || d > 100) {
-      api_error(server, 400, "validation", "pwm_duty_percent must be 0..100");
-      return;
-    }
-    pwmDutyPercent = d;
+  const bool hasDuty = !doc["pwm_duty_percent"].isNull();
+  const int newDuty = hasDuty ? (int)doc["pwm_duty_percent"] : pwmDutyPercent;
+  if (hasDuty && (newDuty < 0 || newDuty > 100)) {
+    api_error(server, 400, "validation", "pwm_duty_percent must be 0..100");
+    return;
   }
+  if (hasGpio) pwmGpio = newGpio;
+  if (hasMode) pwmMode = newMode;
+  if (hasDuty) pwmDutyPercent = newDuty;
   if (!doc["pwm_inverted"].isNull()) pwmInverted = doc["pwm_inverted"].as<bool>();
   balansun_pwm_hw_reinit();
   persistConfigToEeprom();

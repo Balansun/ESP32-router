@@ -85,6 +85,13 @@ void balansun_apply_surplus_regulation(void) {
       act.apply_regulation(float(grid_net_w), wall_clock_decihours, temperature);
       continue;
     }
+    // Local ON/OFF override: apply_regulation drives GpioOn/GpioOff for localhost; skip regulation.
+    if (i > 0 && (act.OverrideState == ACTION_OVERRIDE_ON || act.OverrideState == ACTION_OVERRIDE_OFF)) {
+      act.apply_regulation(float(grid_net_w), wall_clock_decihours, temperature);
+      g_triac_delay_percent_f[i] = act.On ? 0.0f : 100.0f;
+      g_triac_delay_percent[i] = act.On ? 0 : 100;
+      continue;
+    }
 
     if (!action_regulation_enabled(act.Actif)) {
       g_triac_delay_percent_f[i] = 100.0f;
