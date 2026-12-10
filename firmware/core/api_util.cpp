@@ -319,6 +319,9 @@ static bool api_auth_login_route(WebServer &server) {
 /** AP / first-run setup: restore routes stay open without session (soft-AP only). */
 static bool api_auth_ap_setup_bootstrap(WebServer &server) {
   if (!balansun_wifi_soft_ap_setup_active()) return false;
+  // Only a true first run (no saved station) skips auth. A configured router whose home Wi-Fi is
+  // down also serves the open setup AP: anyone in range must not read secrets or clear the password.
+  if (ssid.length() > 0) return false;
   const String &uri = server.uri();
   if (uri == "/api/v1/wifi") return true;
   if (uri.startsWith("/api/v1/wifi/")) return true;

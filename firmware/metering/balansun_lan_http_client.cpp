@@ -38,8 +38,14 @@ bool balansun_lan_http_get(const String &host, uint16_t port, const String &path
       client.stop();
       return false;
     }
-    balansun_http_pump_server(server, 4);
-    yield();
+    // WebServer is not thread-safe: only the loop task (ARDUINO_RUNNING_CORE) may pump it. Meter
+    // polls on the core 0 metering task just sleep so lower-priority core 0 tasks can run.
+    if (xPortGetCoreID() == ARDUINO_RUNNING_CORE) {
+      balansun_http_pump_server(server, 4);
+      yield();
+    } else {
+      delay(1);
+    }
   }
   client.stop();
 

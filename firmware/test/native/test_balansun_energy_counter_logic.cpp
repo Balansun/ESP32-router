@@ -87,6 +87,16 @@ TEST(BalansunEnergyIntegrate, day_select_prefers_integration_when_far) {
   EXPECT_EQ(balansun_energy_day_select_wh(1000, 1020.0), 1000);
   EXPECT_EQ(balansun_energy_day_select_wh(1140, 6000.0), 6000);
   EXPECT_EQ(balansun_energy_day_select_wh(0, 500.0), 500);
+  // Integration that missed frames reads low: keep the (higher) register.
+  EXPECT_EQ(balansun_energy_day_select_wh(5000, 4400.0), 5000);
+}
+
+TEST(BalansunEnergyIntegrate, day_keeps_rising_when_integration_lags) {
+  long day = 5000;
+  for (long reg = 5000, integ = 4400; reg <= 6000; reg += 100, integ += 100) {
+    day = balansun_energy_day_monotonic_wh(day, reg, static_cast<double>(integ));
+    EXPECT_EQ(day, reg);
+  }
 }
 
 TEST(BalansunEnergyIntegrate, day_monotonic_never_drops) {
@@ -95,7 +105,7 @@ TEST(BalansunEnergyIntegrate, day_monotonic_never_drops) {
   day = balansun_energy_day_monotonic_wh(day, 1140, 0.0);
   EXPECT_EQ(day, 1140);
   day = balansun_energy_day_monotonic_wh(day, 1150, 30.0);
-  EXPECT_EQ(day, 1140);
+  EXPECT_EQ(day, 1150);
   // Register stuck while heating: integration takes over once ahead.
   day = balansun_energy_day_monotonic_wh(day, 1150, 6000.0);
   EXPECT_EQ(day, 6000);

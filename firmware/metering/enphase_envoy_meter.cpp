@@ -8,6 +8,7 @@
 #include "enphase_envoy_meter.h"
 
 #include "api_util.h"
+#include "balansun_source.h"
 #include "balansun_globals.h"
 #include "json_field_parse.h"
 #include "UrlEncode.h"
@@ -178,6 +179,7 @@ void EnphaseMeter::poll() {
   const String tot_conso = prefilter_json("total-consumption", "cumulative", json_enphase);
   enphase_house_active_w = int(parse_json_float("actPower", tot_conso));
   const String net_conso = prefilter_json("net-consumption", "cumulative", json_enphase);
+  if (net_conso.length() > 0) balansun_source_note_reading();
   const float pact_reseau = parse_json_float("actPower", net_conso);
   if (pact_reseau < 0) {
     house_active_import_w = 0;

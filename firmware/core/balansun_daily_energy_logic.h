@@ -6,6 +6,21 @@ inline int balansun_daily_energy_yesterday_logical_index(int capacity) {
   return capacity - 2;
 }
 
+/** Ring slot for a logical day: logical cap-1 is today's slot (idx_today), cap-2 yesterday, ... */
+inline int balansun_history_ring_index(int idx_today, int logical_idx, int capacity) {
+  return (idx_today + logical_idx + 1) % capacity;
+}
+
+/**
+ * Midnight rollover: returns the slot that receives the finished day (today's slot, as the readers
+ * see it) and advances idx_today to the new day's slot.
+ */
+inline int balansun_history_rollover(int &idx_today, int capacity) {
+  const int finished = idx_today;
+  idx_today = (idx_today + 1 + capacity) % capacity;
+  return finished;
+}
+
 inline void balansun_daily_energy_sanitize_metrics(long &ch1ImportWh,
                                                    long &ch1ExportWh,
                                                    long &ch2ImportWh,

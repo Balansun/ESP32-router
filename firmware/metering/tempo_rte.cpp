@@ -19,7 +19,8 @@ namespace {
 constexpr const char kTempoApiHost[] = "www.api-couleur-tempo.fr";
 constexpr const char kJourTempoTodayPath[] = "/api/jourTempo/today";
 constexpr const char kJourTempoTomorrowPath[] = "/api/jourTempo/tomorrow";
-constexpr uint32_t kTempoHttpTimeoutMs = 15000;
+// Runs on the loop task (HTTP + regulation): keep each attempt short.
+constexpr uint32_t kTempoHttpTimeoutMs = 5000;
 
 TempoRteState g_state;
 
@@ -122,6 +123,8 @@ void tempo_rte_poll(void) {
     return;
   }
 
+  // Record the attempt first: a failed fetch waits for the next half-hour slot, not the next 2 s tick.
+  g_state.last_poll_time_decihours = wall_clock_decihours;
   std::string today_json;
   std::string tomorrow_json;
   if (!fetch_jour_tempo(today_json, tomorrow_json)) {

@@ -189,8 +189,8 @@ static bool config_validate_caps(JsonObject root, String &err) {
   return true;
 }
 
-bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
-  if (!config_validate_caps(root, err)) return false;
+static bool config_apply_from_json_inner(JsonObject root, bool fullPut, bool checkCaps, String &err) {
+  if (checkCaps && !config_validate_caps(root, err)) return false;
   const char *keys[] = {"dhcp_on", "ip_fixed", "gateway", "subnet_mask", "dns", "source", "ext_peer_ip",
                        "ext_peer_port", "ext_peer_path", "ext_protocol", "enphase_user", "enphase_password",
                        "meter_channel", "enphase_serial",
@@ -590,6 +590,33 @@ bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
     victron_gx_mqtt_reconnect();
   }
   return true;
+}
+
+bool config_apply_from_json(JsonObject root, bool fullPut, String &err) {
+  // Keys are applied one by one and validation can fail midway: snapshot the full running config
+  // (same export as GET /config) and re-apply it on failure, so a rejected request changes nothing.
+  if (!config_validate_caps(root, err)) return false;  // nothing applied yet
+  const BalansunHwCaps caps = balansun_hw_caps_now();
+  BalansunJsonDoc snapPool = balansun_json_doc_alloc(caps.config_export_json_cap);
+  JsonDocument &snap = snapPool;
+  JsonObject snapCfg = snap.to<JsonObject>();
+  api_append_config_object(snapCfg);
+  const bool snapOk = !snap.overflowed();
+  const String bindingsBefore = PmqttBindingsJson;
+  if (config_apply_from_json_inner(root, fullPut, false, err)) return true;
+  if (snapOk) {
+    String restoreErr;
+    if (!config_apply_from_json_inner(snapCfg, false, false, restoreErr)) {
+      Serial.println(String(F("config rollback incomplete: ")) + restoreErr);
+    }
+  } else {
+    Serial.println(F("config rollback skipped: snapshot overflow"));
+  }
+  if (PmqttBindingsJson != bindingsBefore) {
+    PmqttBindingsJson = bindingsBefore;
+    pmqtt_bindings_invalidate_cache();
+  }
+  return false;
 }
 
 bool ApiSetSource(const String &nextSource, bool persist, String &err) {

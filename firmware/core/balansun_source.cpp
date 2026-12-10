@@ -25,6 +25,30 @@
 #endif
 
 static SourceId g_active_source = SourceId::Unknown;
+// Last fresh reading from a polled network meter (Shelly, HomeWizard, SmartG, Enphase, peer).
+static volatile uint32_t s_last_reading_ms = 0;
+static volatile uint32_t s_reading_count = 0;
+// A network source with no fresh reading for this long scores as a failed poll (stale).
+static constexpr uint32_t kNetworkMeterStaleMinMs = 60000;
+
+void balansun_source_note_reading(void) {
+  const uint32_t now = millis();
+  s_last_reading_ms = now ? now : 1;
+  s_reading_count = s_reading_count + 1;
+}
+
+/** Sources whose driver touches last_metering_task_ms every cycle: freshness must come from data. */
+static bool source_freshness_from_data(SourceId id) {
+  IMeterDriver *row = balansun_meter_driver_for_id(id);
+  return row && (row->flags() & BALANSUN_METER_RSF_TOUCH_LAST_MS);
+}
+
+/** Last fresh-data time for touch-last sources, 0 when none yet. */
+static uint32_t source_last_data_ms(SourceId id) {
+  if (id == SourceId::Pmqtt) return LastPwMQTTMillis;
+  if (id == SourceId::VictronGx) return LastVictronMqttMillis;
+  return s_last_reading_ms;
+}
 
 static SourceId parse_wire(const String &w) { return balansun_source_logic_parse_wire(w.c_str()); }
 
@@ -76,7 +100,9 @@ void balansun_source_run_poll_cycle(unsigned long pollBackoffMs) {
     poll_period_ms = 1000;
     return;
   }
+  const uint32_t readingsBefore = s_reading_count;
   row->poll();
+  const bool readingThisPoll = s_reading_count != readingsBefore;
 #if BALANSUN_ENABLE_SOURCE_JSY_MK194 && BALANSUN_ENABLE_SOURCE_VictronGx
   // ponytail: VictronGx drives house surplus; local JSY still meters triac CH2.
   // Day energy is ticked on core 1 only (2 s timer, same thread as the midnight rollover).
@@ -98,6 +124,10 @@ void balansun_source_run_poll_cycle(unsigned long pollBackoffMs) {
   bool poll_ok = true;
   if (g_active_source == SourceId::BalansunPeer) {
     poll_ok = ext_peer_last_poll_ok;
+  } else if (source_freshness_from_data(g_active_source) && g_active_source != SourceId::Pmqtt &&
+             g_active_source != SourceId::VictronGx) {
+    // Synchronous HTTP meters: the poll failed unless it applied a reading.
+    poll_ok = time_sync_valid && readingThisPoll;
   } else {
     poll_ok = time_sync_valid;
   }
@@ -121,6 +151,16 @@ BalansunSourceHealthPollState balansun_source_health_poll_state_now(void) {
   if (st.active_source == SourceId::VictronGx && victron_gx_mqtt_data_stale()) {
     st.last_poll_ms_ago = victron_gx_mqtt_data_age_ms();
     st.time_sync_valid = false;
+  } else if (st.active_source != SourceId::VictronGx && source_freshness_from_data(st.active_source)) {
+    // HTTP/MQTT meters: last_metering_task_ms is the poll cadence, not data freshness.
+    const uint32_t last = source_last_data_ms(st.active_source);
+    uint32_t window = static_cast<uint32_t>(poll_period_ms) * 5U;
+    if (window < kNetworkMeterStaleMinMs) window = kNetworkMeterStaleMinMs;
+    const uint32_t age = last ? static_cast<uint32_t>(millis() - last) : 0;
+    if (last != 0 && age > window) {
+      st.last_poll_ms_ago = static_cast<int>(age & 0x7FFFFFFF);
+      st.time_sync_valid = false;
+    }
   }
   return st;
 }

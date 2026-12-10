@@ -105,26 +105,33 @@ void Action::StopOutputs() {
   }
 }
 
+// Runs on the loop task (regulation): keep it short so HTTP and regulation never stall for seconds.
+constexpr int32_t kCallExterneConnectTimeoutMs = 800;
+constexpr unsigned long kCallExterneResponseTimeoutMs = 800;
+
 void Action::CallExterne(String host, String url, int port) {
   WiFiClient clientExt;
   char hostbuf[host.length() + 1];
   host.toCharArray(hostbuf, host.length() + 1);
 
-  if (!clientExt.connect(hostbuf, port)) {
+  if (!clientExt.connect(hostbuf, port, kCallExterneConnectTimeoutMs)) {
     Serial.println("HTTP relay connect failed: " + host);
     return;
   }
   clientExt.print(String("GET ") + url + " HTTP/1.1\r\n" + "Host: " + host + "\r\n" + "Connection: close\r\n\r\n");
   unsigned long timeout = millis();
   while (clientExt.available() == 0) {
-    if (millis() - timeout > 5000) {
+    if (millis() - timeout > kCallExterneResponseTimeoutMs) {
+      // The request is sent; a slow relay still acts on it. Do not hold the loop for its answer.
       Serial.println("HTTP relay timeout: " + host);
       clientExt.stop();
       return;
     }
+    delay(1);
   }
-
+  // Drain without readStringUntil (its Stream timeout could block another second).
   while (clientExt.available()) {
-    (void)clientExt.readStringUntil('\r');
+    (void)clientExt.read();
   }
+  clientExt.stop();
 }

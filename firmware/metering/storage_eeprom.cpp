@@ -662,13 +662,17 @@ void balansun_on_clock_tick() {
         // ponytail: no Serial2 poll from core 1 here — it raced the core 0 JSY poll and usually failed,
         // which skipped the rollover. Use the last values polled by the metering task.
         const int cap = history_days_capacity();
-        idxPromDuJour = (idxPromDuJour + 1 + cap) % cap;
-        // Persist complete CH1/CH2 day metrics in ring slot.
+        // Persist complete CH1/CH2 day metrics in the finished day's slot (readers treat slot
+        // idxPromDuJour as "today"), then advance and clear the new day's slot.
         const long ch1Import = long(house_day_energy_import_wh);
         const long ch1Export = long(house_day_energy_export_wh);
         const long ch2Import = long(second_day_energy_import_wh);
         const long ch2Export = long(second_day_energy_export_wh);
-        history_write_slot(idxPromDuJour, ch1Import, ch1Export, ch2Import, ch2Export);
+        int idxToday = idxPromDuJour;
+        const int finishedSlot = balansun_history_rollover(idxToday, cap);
+        history_write_slot(finishedSlot, ch1Import, ch1Export, ch2Import, ch2Export);
+        idxPromDuJour = idxToday;
+        history_write_slot(idxPromDuJour, 0, 0, 0, 0);
         // J0 = 0 when a counter has no reading yet: balansun_daily_energy_wh anchors on the first one.
         EEPROM.writeULong(kEepromAdrTriacImportJ0, second_energy_import_wh > 0 ? long(second_energy_import_wh) : 0);
         EEPROM.writeULong(adr_E_T_injecte0, second_energy_export_wh > 0 ? long(second_energy_export_wh) : 0);
@@ -696,7 +700,7 @@ String eepromFormatYearlyEnergyHistory(void) {
   String S = "";
   const int cap = history_days_capacity();
   for (int i = 0; i < cap; i++) {
-    const int iS = (idxPromDuJour + i + 1) % cap;
+    const int iS = balansun_history_ring_index(idxPromDuJour, i, cap);
     long ch1Import = 0, ch1Export = 0, ch2Import = 0, ch2Export = 0;
     history_read_slot(iS, ch1Import, ch1Export, ch2Import, ch2Export);
     const long delta = ch1Import - ch1Export;
@@ -735,7 +739,7 @@ bool eepromHistoryReadDailyMetrics(
     long &ch2ExportWh) {
   const int cap = history_days_capacity();
   if (logicalDayIdx < 0 || logicalDayIdx >= cap) return false;
-  const int ringIdx = (idxPromDuJour + logicalDayIdx + 1) % cap;
+  const int ringIdx = balansun_history_ring_index(idxPromDuJour, logicalDayIdx, cap);
   history_read_slot(ringIdx, ch1ImportWh, ch1ExportWh, ch2ImportWh, ch2ExportWh);
   return true;
 }
@@ -777,7 +781,7 @@ bool eepromHistoryWriteDailyMetrics(
     long ch2ExportWh) {
   const int cap = history_days_capacity();
   if (logicalDayIdx < 0 || logicalDayIdx >= cap) return false;
-  const int ringIdx = (idxPromDuJour + logicalDayIdx + 1) % cap;
+  const int ringIdx = balansun_history_ring_index(idxPromDuJour, logicalDayIdx, cap);
   history_write_slot(ringIdx, ch1ImportWh, ch1ExportWh, ch2ImportWh, ch2ExportWh);
   return true;
 }
@@ -811,7 +815,7 @@ bool eepromHistoryImportDailyMetrics(
     const int startLogical = cap - count;
     for (int i = 0; i < count; i++) {
       const int logical = startLogical + i;
-      const int ringIdx = (idxPromDuJour + logical + 1) % cap;
+      const int ringIdx = balansun_history_ring_index(idxPromDuJour, logical, cap);
       g_historyRingCache.slots[ringIdx] = DailyMetricsSlot{
           static_cast<int32_t>(ch1ImportWh[i]), static_cast<int32_t>(ch1ExportWh[i]),
           static_cast<int32_t>(ch2ImportWh[i]), static_cast<int32_t>(ch2ExportWh[i])};

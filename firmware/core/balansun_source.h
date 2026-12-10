@@ -52,6 +52,9 @@ void balansun_source_run_poll_cycle(unsigned long pollBackoffMs);
 
 bool balansun_source_wire_supported(const String &wire);
 
+/** A polled network meter applied a fresh reading (any core). Drives freshness for touch-last sources. */
+void balansun_source_note_reading(void);
+
 /** Build health score inputs from live metering globals (same rules as diagnostics JSON). */
 void balansun_source_health_input_now(SourceHealthScoreInput &out);
 

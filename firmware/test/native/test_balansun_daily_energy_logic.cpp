@@ -9,6 +9,22 @@ TEST(BalansunDailyEnergyLogic, yesterday_logical_index) {
   EXPECT_EQ(balansun_daily_energy_yesterday_logical_index(30), 28);
 }
 
+TEST(BalansunDailyEnergyLogic, rollover_slot_reads_back_as_yesterday) {
+  for (int cap : {2, 7, 30}) {
+    for (int idx = 0; idx < cap; idx++) {
+      int today = idx;
+      // Before midnight the finished day is "today" for the readers...
+      EXPECT_EQ(balansun_history_ring_index(today, cap - 1, cap), idx);
+      const int written = balansun_history_rollover(today, cap);
+      // ...and after the rollover the same slot reads back as yesterday.
+      EXPECT_EQ(written, idx);
+      EXPECT_EQ(balansun_history_ring_index(today, balansun_daily_energy_yesterday_logical_index(cap), cap),
+                written);
+      EXPECT_NE(balansun_history_ring_index(today, cap - 1, cap), written);
+    }
+  }
+}
+
 TEST(BalansunDailyEnergyLogic, sanitize_clamps_negative) {
   long a = -1;
   long b = 10;

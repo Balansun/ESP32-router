@@ -81,6 +81,7 @@ bool LinkyMeter::pollTransport() {
             if (checksum != check_linky) {
               Debug.println("Erreur checksum code : " + code + " " + String(checksum) + "," + String(check_linky));
               Serial.println("Erreur checksum code : " + code + " " + String(checksum) + "," + String(check_linky));
+              break;  // corrupted group: do not apply its value
             }
           }
           if (code.indexOf("EAST") == 0) {
@@ -178,7 +179,7 @@ bool LinkyMeter::pollTransport() {
             }
           }
           if (!tempoRteEnabled || balansun_active_source_get() == SourceId::Linky) {
-            if (code.indexOf("linky_ltarf") == 0) {
+            if (code.indexOf("LTARF") == 0) {
               LTARF = val;
               LTARF.trim();
             }

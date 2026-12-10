@@ -8,6 +8,7 @@
 #include "shelly_em_meter.h"
 
 #include "api_util.h"
+#include "balansun_source.h"
 #include "balansun_globals.h"
 #include "balansun_lan_http_client.h"
 #include "json_field_parse.h"
@@ -42,6 +43,7 @@ void ShellyEmMeter::poll() {
   if (!parseAndApply(body)) {
     return;
   }
+  balansun_source_note_reading();
   esp_task_wdt_reset();
   if (shellyEmPollCounter > 1) {
     meter_reading_valid = true;

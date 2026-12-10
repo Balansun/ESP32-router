@@ -157,7 +157,7 @@ static void apply_jsy_reading(const JsyMk194Reading &rd, bool apply_house) {
   mains_frequency_hz = rd.frequence_hz;
   second_active_import_w = rd.second_active_import_w;
   second_active_export_w = rd.second_active_export_w;
-  second_apparent_import_va = rd.pva_t;
+  second_apparent_import_va = (rd.sens_1 > 0) ? 0 : rd.pva_t;
   second_apparent_export_va = (rd.sens_1 > 0) ? rd.pva_t : 0;
   if (apply_house) {
     house_voltage_v = rd.voltage_house_v;
@@ -167,7 +167,7 @@ static void apply_jsy_reading(const JsyMk194Reading &rd, bool apply_house) {
     house_energy_export_wh = ctr_feed(g_ctr_house_export, rd.house_energy_export_wh_wh, force_save, dt);
     house_active_import_w = rd.house_active_import_w;
     house_active_export_w = rd.house_active_export_w;
-    house_apparent_import_va = rd.pva_m;
+    house_apparent_import_va = (rd.sens_2 > 0) ? 0 : rd.pva_m;
     house_apparent_export_va = (rd.sens_2 > 0) ? rd.pva_m : 0;
   }
   meter_reading_valid = true;

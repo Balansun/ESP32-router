@@ -47,7 +47,6 @@ void balansun_wifi_prepare_stack(void) { balansun_platform_wifi_prepare_stack();
 
 void balansun_wifi_connect_sta_or_ap(void) {
   Serial.println(String(F("SSID:")) + ssid.c_str());
-  Serial.println(String(F("Pass:")) + password.c_str());
   if (ssid.length() == 0) {
     if (balansun_wifi_soft_ap_setup_active()) {
       Serial.println(F("Setup AP already active."));

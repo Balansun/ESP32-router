@@ -1,5 +1,6 @@
 #include "balansun_meter_driver_base.h"
 
+#include "balansun_source.h"
 #include "balansun_globals.h"
 #include "balansun_runtime.h"
 
@@ -7,6 +8,7 @@
 
 void MeterDriverBase::markPollSuccess() {
   meter_reading_valid = true;
+  balansun_source_note_reading();
   esp_task_wdt_reset();
   if (cptLEDyellow > 30) {
     cptLEDyellow = 4;

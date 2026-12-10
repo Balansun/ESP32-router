@@ -174,9 +174,11 @@ void balansun_apply_surplus_regulation(void) {
       }
       {
         const int triac_open = 100 - g_triac_delay_percent[0];
-        const int est_w = (second_active_export_w > 0 && triac_open > 0)
-                              ? (second_active_export_w * triac_open) / 100
-                              : 0;
+        // Measured CH2 power is already the routed power at the current opening (either CT
+        // orientation), so do not scale it by the opening again.
+        const int routed_w = second_active_import_w > second_active_export_w ? second_active_import_w
+                                                                             : second_active_export_w;
+        const int est_w = (routed_w > 0 && triac_open > 0) ? routed_w : 0;
         siteCapActive = maxRoutedW > 0 && est_w > maxRoutedW;
         if (siteCapActive) {
           const int clamped = balansun_site_cap_logic_clamp_triac_open(triac_open, est_w, maxRoutedW);

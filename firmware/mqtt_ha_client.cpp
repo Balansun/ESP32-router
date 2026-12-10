@@ -27,6 +27,8 @@
 #include "metering/pmqtt_bindings.h"
 #include <ArduinoJson.h>
 #include "balansun_json.h"
+#include <memory>
+#include <new>
 #include <vector>
 #include <balansun/platform/http_service.h>
 
@@ -269,6 +271,8 @@ void publishMqttLoop() {  // Periodic MQTT: HA publish and/or Pmqtt ingest subsc
   }
 
   if (!haPublish) return;
+  // Every 2 s tick: keepalive (PINGREQ) and inbound commands, whatever the publish period.
+  if (clientMQTT.connected()) clientMQTT.loop();
   if (int((tps - previousMqttMillis) / 1000) <= (int)mqtt_publish_period_sec) return;
   previousMqttMillis = tps;
   if (!mqttEnsureConnected()) return;
@@ -499,18 +503,27 @@ void SendDataToHomeAssistant() {
   String StateTopic = mqttStateTopic();
   BalansunJsonDoc _balansunJsonPool1 = balansun_json_doc_alloc(1536);
   JsonDocument &doc = _balansunJsonPool1;
-  char buffer[1536];
   balansun_append_mqtt_ha_state_payload(doc.to<JsonObject>());
   const int health = balansun_compute_source_health_score();
   const int triac_open = TriacGetOpenPercent();
-  size_t n = serializeJson(doc, buffer, sizeof(buffer));
-  if (n == 0 || n >= sizeof(buffer)) return;
-  clientMQTT.publish(StateTopic.c_str(), buffer, n);
+  // Size from the payload itself and stream it (beginPublish does not need PubSubClient's buffer),
+  // so more actions / sensors can never silently stop state updates.
+  const size_t len = measureJson(doc);
+  std::unique_ptr<char[]> buffer(new (std::nothrow) char[len + 1]);
+  if (doc.overflowed() || !buffer) {
+    Serial.println(F("MQTT state: payload build failed (out of memory)"));
+    return;
+  }
+  const size_t n = serializeJson(doc, buffer.get(), len + 1);
+  if (n == 0 || !clientMQTT.beginPublish(StateTopic.c_str(), n, false) ||
+      clientMQTT.write(reinterpret_cast<const uint8_t *>(buffer.get()), n) != n || !clientMQTT.endPublish()) {
+    Serial.printf("MQTT state publish failed (%u bytes)\n", static_cast<unsigned>(n));
+    return;
+  }
   clientMQTT.publish(mqttAvailabilityTopic().c_str(), "online", true);
   mqttPublishHaEventsFromState(triac_open > 5, balansun_source_health_is_stale(health),
                                balansun_cap_mqtt_linky_tariff() ? LTARF.c_str() : "");
   doc.clear();
-  buffer[0] = '\0';
 
 
 

@@ -104,14 +104,16 @@ inline void balansun_energy_integrate_wh(double &acc_wh, int power_w, unsigned l
 
 /**
  * Day Wh to publish: the register-based day value, unless it disagrees with the power-integrated
- * value by more than 10 % + 50 Wh (stuck or reset counter) — then trust the integration.
+ * value by more than 10 % + 50 Wh — then the larger one (a stuck/reset register reads low, and so
+ * does an integration that missed frames).
  */
 inline long balansun_energy_day_select_wh(long register_day_wh, double integrated_day_wh) {
   const long integ = static_cast<long>(integrated_day_wh);
   long diff = register_day_wh - integ;
   if (diff < 0) diff = -diff;
   const long tol = 50 + integ / 10;
-  return diff > tol ? integ : register_day_wh;
+  if (diff <= tol) return register_day_wh;
+  return integ > register_day_wh ? integ : register_day_wh;
 }
 
 /** Today's published value never decreases within a day (switching register <-> integration). */
