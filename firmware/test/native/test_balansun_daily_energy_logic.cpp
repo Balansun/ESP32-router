@@ -25,6 +25,45 @@ TEST(BalansunDailyEnergyLogic, rollover_slot_reads_back_as_yesterday) {
   }
 }
 
+TEST(BalansunDailyEnergyLogic, multi_day_rollover_keeps_dates) {
+  const int cap = 30;
+  int today = 5;
+  // Off from Dec 5 to Dec 8: the finished day (Dec 5) must read back 3 days ago, not yesterday.
+  const int written = balansun_history_rollover(today, cap, balansun_history_rollover_steps(3, cap));
+  EXPECT_EQ(written, 5);
+  EXPECT_EQ(today, 8);
+  EXPECT_EQ(balansun_history_ring_index(today, cap - 1 - 3, cap), written);
+  EXPECT_EQ(balansun_history_rollover_steps(0, cap), 1);    // clock went back / unknown gap
+  EXPECT_EQ(balansun_history_rollover_steps(-2, cap), 1);
+  EXPECT_EQ(balansun_history_rollover_steps(400, cap), cap);
+  int full = 7;
+  EXPECT_EQ(balansun_history_rollover(full, cap, cap), 7);  // whole window missed: same slot is today
+  EXPECT_EQ(full, 7);
+}
+
+TEST(BalansunDailyEnergyLogic, date_day_numbers) {
+  long a = 0;
+  long b = 0;
+  ASSERT_TRUE(balansun_ddmmyyyy_days("01011970", a));
+  EXPECT_EQ(a, 0);
+  ASSERT_TRUE(balansun_ddmmyyyy_days("28022024", a));
+  ASSERT_TRUE(balansun_ddmmyyyy_days("01032024", b));
+  EXPECT_EQ(b - a, 2);  // leap year
+  ASSERT_TRUE(balansun_ddmmyyyy_days("31122026", a));
+  ASSERT_TRUE(balansun_ddmmyyyy_days("01012027", b));
+  EXPECT_EQ(b - a, 1);
+  ASSERT_TRUE(balansun_iso_date_days("2027-01-01", a));
+  EXPECT_EQ(a, b);
+  EXPECT_FALSE(balansun_ddmmyyyy_days("", a));
+  EXPECT_FALSE(balansun_ddmmyyyy_days("3112202", a));
+  EXPECT_FALSE(balansun_ddmmyyyy_days("311220260", a));
+  EXPECT_FALSE(balansun_ddmmyyyy_days("29022026", a));  // not a leap year
+  EXPECT_FALSE(balansun_iso_date_days("2026-02-31", a));
+  EXPECT_FALSE(balansun_iso_date_days("2026-1-01", a));
+  EXPECT_FALSE(balansun_iso_date_days("2026-01-01x", a));
+  EXPECT_FALSE(balansun_iso_date_days(nullptr, a));
+}
+
 TEST(BalansunDailyEnergyLogic, sanitize_clamps_negative) {
   long a = -1;
   long b = 10;

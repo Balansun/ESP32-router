@@ -65,15 +65,14 @@ bool parse_history_csv(
     std::vector<long> &ch1ExportOut,
     std::vector<long> &ch2ImportOut,
     std::vector<long> &ch2ExportOut,
-    char *latestDateIso,
-    size_t latestDateCap,
+    std::vector<long> &dayOut,
     String &err,
     int &invalidRows) {
   ch1ImportOut.clear();
   ch1ExportOut.clear();
   ch2ImportOut.clear();
   ch2ExportOut.clear();
-  if (latestDateCap >= 11) latestDateIso[0] = '\0';
+  dayOut.clear();
   invalidRows = 0;
   int pos = 0;
   bool headerChecked = false;
@@ -134,8 +133,8 @@ bool parse_history_csv(
       ch2ImportWh = fields[3].toInt();
       ch2ExportWh = fields[4].toInt();
     }
-    int parsedDate = 0;
-    if (!parse_iso_date_ymd(String(dateIso), parsedDate)) {
+    long rowDay = 0;
+    if (!balansun_iso_date_days(dateIso, rowDay)) {
       invalidRows++;
       continue;
     }
@@ -143,14 +142,17 @@ bool parse_history_csv(
       invalidRows++;
       continue;
     }
+    // Rows are placed by their own dates: a duplicate or out-of-order date has no single slot.
+    if (!dayOut.empty() && rowDay <= dayOut.back()) {
+      err = String("csv dates must be strictly increasing (duplicate or out-of-order row ") + dateIso + ")";
+      return false;
+    }
     sanitize_daily_metrics(ch1ImportWh, ch1ExportWh, ch2ImportWh, ch2ExportWh);
     ch1ImportOut.push_back(ch1ImportWh);
     ch1ExportOut.push_back(ch1ExportWh);
     ch2ImportOut.push_back(ch2ImportWh);
     ch2ExportOut.push_back(ch2ExportWh);
-    if (latestDateCap >= 11) {
-      memcpy(latestDateIso, dateIso, 11);
-    }
+    dayOut.push_back(rowDay);
     delay(0);
   }
   if (ch1ImportOut.empty()) {
@@ -162,30 +164,26 @@ bool parse_history_csv(
 } // namespace
 namespace {
 
-void append_i32_series(String &out, const char *key, const int *tab, int iS, int ringSize, int step, int maxPts) {
+void append_i32_series(String &out, const char *key, const int *tab, int iS, int ringSize, int step, int count) {
   out += '"';
   out += key;
   out += "\":[";
-  int count = 0;
-  for (int i = 0; i < ringSize && count < maxPts; i += step) {
-    if (count > 0) out += ',';
-    out += tab[(iS + i) % ringSize];
-    count++;
-    if ((count & 0x1F) == 0) yield();
+  for (int k = 0; k < count; k++) {
+    if (k > 0) out += ',';
+    out += tab[balansun_pwr_hist_slot(iS, ringSize, step, count, k)];
+    if (((k + 1) & 0x1F) == 0) yield();
   }
   out += ']';
 }
 
-void append_f32_series(String &out, const char *key, const float *tab, int iS, int ringSize, int step, int maxPts) {
+void append_f32_series(String &out, const char *key, const float *tab, int iS, int ringSize, int step, int count) {
   out += '"';
   out += key;
   out += "\":[";
-  int count = 0;
-  for (int i = 0; i < ringSize && count < maxPts; i += step) {
-    if (count > 0) out += ',';
-    out += String(tab[(iS + i) % ringSize], 1);
-    count++;
-    if ((count & 0x1F) == 0) yield();
+  for (int k = 0; k < count; k++) {
+    if (k > 0) out += ',';
+    out += String(tab[balansun_pwr_hist_slot(iS, ringSize, step, count, k)], 1);
+    if (((k + 1) & 0x1F) == 0) yield();
   }
   out += ']';
 }
@@ -197,37 +195,43 @@ void handle_get_history_power() {
   const BalansunHwCaps caps = balansun_hw_caps_now();
   String w = server.arg("window");
   if (w.length() == 0) w = kBalansunPwrHistDefaultWindow;
+  // The 5-min path builds JSON by hand: only known windows (an unescaped value broke the JSON).
+  if (w != "10m" && w != "24h" && w != "48h") {
+    api_error(server, 400, "validation", "window must be 10m, 24h or 48h");
+    return;
+  }
   int maxPts = server.hasArg("max_points") ? server.arg("max_points").toInt() : kHistDefaultMax;
   if (maxPts < 1) maxPts = kHistDefaultMax;
   if (maxPts > caps.hist_abs_max_points) maxPts = caps.hist_abs_max_points;
   String out;
+  // ponytail: points are `step` samples apart, so the period is base × step (a fixed 2 s / 300 s
+  // squeezed the time axis), and decimation ends on the newest sample.
+  int step = 1;
+  int count = 1;
   if (w == "10m") {
     BalansunJsonDoc _balansunJsonPool1 = balansun_json_doc_alloc(caps.hist_power_json_cap);
     JsonDocument &doc = _balansunJsonPool1;
+    const int iS = IdxStock2s;
+    const int ring2s = kBalansunPwrHist2sSlots;
+    balansun_pwr_hist_decimate(ring2s, maxPts, step, count);
     doc["source"] = Source_data;
     doc["window"] = w;
     doc["max_points"] = maxPts;
-    doc["sample_period_s"] = 2;
+    doc["sample_period_s"] = 2 * step;
     balansun_temperature_set_primary_c_json(doc.as<JsonObject>(), "temperature_now_c");
-    int iS = IdxStock2s;
     JsonArray hm = doc["house_active_w"].to<JsonArray>();
     JsonArray hmva = doc["house_apparent_va"].to<JsonArray>();
     JsonArray ht = doc["triac_active_w"].to<JsonArray>();
     JsonArray htva = doc["triac_apparent_va"].to<JsonArray>();
-    const int ring2s = kBalansunPwrHist2sSlots;
-    int step = (ring2s + maxPts - 1) / maxPts;
-    if (step < 1) step = 1;
-    int count = 0;
     JsonArray temp = doc["temperature_series_c"].to<JsonArray>();
-    for (int i = 0; i < ring2s && count < maxPts; i += step) {
-      int j = (iS + i) % ring2s;
+    for (int k = 0; k < count; k++) {
+      const int j = balansun_pwr_hist_slot(iS, ring2s, step, count, k);
       hm.add(tabPwHouse_2s[j]);
       hmva.add(tabPvaHouse_2s[j]);
       ht.add(tabPw_Triac_2s[j]);
       htva.add(tabPva_Triac_2s[j]);
       temp.add(tabTemperature_2s[j]);
-      count++;
-      if ((count & 0x1F) == 0) yield();
+      if (((k + 1) & 0x1F) == 0) yield();
     }
     if (doc.overflowed()) {
       api_error(server, 503, "json_buffer", "history power JSON overflow");
@@ -237,21 +241,23 @@ void handle_get_history_power() {
   } else {
     const int iS = IdxStockPW;
     const int ring5mn = kBalansunPwrHist5mnSlots;
-    int step = (ring5mn + maxPts - 1) / maxPts;
-    if (step < 1) step = 1;
-    out.reserve(256 + (size_t)maxPts * 36);
+    // "24h" shows the newest 288 slots; "48h" the whole ring.
+    balansun_pwr_hist_decimate(w == "24h" ? kBalansunPwrHist24hSlots : ring5mn, maxPts, step, count);
+    out.reserve(256 + (size_t)count * 36);
     out += F("{\"source\":\"");
     out += Source_data;
     out += F("\",\"window\":\"");
     out += w;
     out += F("\",\"max_points\":");
     out += maxPts;
-    out += F(",\"sample_period_s\":300,");
-    append_i32_series(out, "house_active_w", tabPwHouse_5mn, iS, ring5mn, step, maxPts);
+    out += F(",\"sample_period_s\":");
+    out += 300 * step;
     out += ',';
-    append_i32_series(out, "triac_active_w", tabPw_Triac_5mn, iS, ring5mn, step, maxPts);
+    append_i32_series(out, "house_active_w", tabPwHouse_5mn, iS, ring5mn, step, count);
     out += ',';
-    append_f32_series(out, "temperature_series_c", tabTemperature_5mn, iS, ring5mn, step, maxPts);
+    append_i32_series(out, "triac_active_w", tabPw_Triac_5mn, iS, ring5mn, step, count);
+    out += ',';
+    append_f32_series(out, "temperature_series_c", tabTemperature_5mn, iS, ring5mn, step, count);
     out += '}';
   }
   if (out.length() < 3) {
@@ -407,30 +413,49 @@ void handle_post_history_energy_daily_import() {
   std::vector<long> ch1Export;
   std::vector<long> ch2Import;
   std::vector<long> ch2Export;
-  char latestDateIso[11] = "";
+  std::vector<long> rowDays;
   String err;
   int invalidRows = 0;
-  if (!parse_history_csv(
-          csv, ch1Import, ch1Export, ch2Import, ch2Export, latestDateIso, sizeof(latestDateIso), err, invalidRows)) {
+  if (!parse_history_csv(csv, ch1Import, ch1Export, ch2Import, ch2Export, rowDays, err, invalidRows)) {
     api_error(server, 400, "validation", err.c_str());
     return;
   }
-  if ((int)ch1Import.size() > eepromHistoryDaysCapacity()) {
+  const int cap = eepromHistoryDaysCapacity();
+  if ((int)ch1Import.size() > cap) {
     api_error(server, 400, "validation", "too many rows for retained history window");
     return;
   }
-  if (!eepromHistoryImportDailyMetrics(
-          ch1Import.data(),
-          ch1Export.data(),
-          ch2Import.data(),
-          ch2Export.data(),
-          static_cast<int>(ch1Import.size()),
-          latestDateIso,
-          err)) {
-    api_error(server, 400, "validation", err.c_str());
+  // ponytail: rows go to their own dates, counted back from the device's current day. Packing them in
+  // file order shifted days around gaps, and a CSV ending before today became "today".
+  String todayIso;
+  long todayDay = 0;
+  if (!eepromHistoryReferenceDateIso(todayIso) || !balansun_iso_date_days(todayIso.c_str(), todayDay)) {
+    api_error(server, 409, "conflict", "device date unknown (clock not synced yet); retry later");
     return;
   }
-  const size_t importedRows = ch1Import.size();
+  std::vector<long> dayCh1Import(static_cast<size_t>(cap), 0);
+  std::vector<long> dayCh1Export(static_cast<size_t>(cap), 0);
+  std::vector<long> dayCh2Import(static_cast<size_t>(cap), 0);
+  std::vector<long> dayCh2Export(static_cast<size_t>(cap), 0);
+  size_t importedRows = 0;
+  int skippedRows = 0;  // older than the retained window
+  for (size_t r = 0; r < rowDays.size(); r++) {
+    const long age = todayDay - rowDays[r];
+    if (age < 0) {
+      api_error(server, 400, "validation", (String("csv has rows after the device's current day ") + todayIso).c_str());
+      return;
+    }
+    if (age >= cap) {
+      skippedRows++;
+      continue;
+    }
+    const size_t logical = static_cast<size_t>(cap - 1 - age);
+    dayCh1Import[logical] = ch1Import[r];
+    dayCh1Export[logical] = ch1Export[r];
+    dayCh2Import[logical] = ch2Import[r];
+    dayCh2Export[logical] = ch2Export[r];
+    importedRows++;
+  }
   ch1Import.clear();
   ch1Import.shrink_to_fit();
   ch1Export.clear();
@@ -439,6 +464,15 @@ void handle_post_history_energy_daily_import() {
   ch2Import.shrink_to_fit();
   ch2Export.clear();
   ch2Export.shrink_to_fit();
+  if (importedRows == 0) {
+    api_error(server, 400, "validation", "csv has no rows inside the retained history window");
+    return;
+  }
+  if (!eepromHistoryImportDailyMetrics(
+          dayCh1Import.data(), dayCh1Export.data(), dayCh2Import.data(), dayCh2Export.data(), cap, err)) {
+    api_error(server, 400, "validation", err.c_str());
+    return;
+  }
   csv = String();
   body = String();
   eepromHistoryServicePendingCommit();
@@ -452,6 +486,7 @@ void handle_post_history_energy_daily_import() {
   outDoc["ok"] = true;
   outDoc["imported_rows"] = importedRows;
   outDoc["invalid_rows"] = invalidRows;
+  outDoc["skipped_rows"] = skippedRows;
   outDoc["days_capacity"] = eepromHistoryDaysCapacity();
   outDoc["days_retained"] = eepromHistoryDaysRetained();
   outDoc["pending_commit"] = eepromHistoryHasPendingCommit();

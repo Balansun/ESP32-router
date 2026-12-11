@@ -142,7 +142,8 @@ export function buildChart(opts: ChartOpts): ChartHandle {
     return useInteger ? intFmt.format(raw) : oneFmt.format(raw);
   }
 
-  function makeOptions(width: number): UplotOptions {
+  /** `shown`: per uPlot series (index 0 = x) visibility to keep across a rebuild. */
+  function makeOptions(width: number, shown?: boolean[]): UplotOptions {
     const dual = hasY2();
     const seriesDefs: UplotOptions["series"] = [
       { label: "x" },
@@ -150,6 +151,7 @@ export function buildChart(opts: ChartOpts): ChartHandle {
         const stroke = resolveChartColor(s.color);
         return {
         label: seriesLabels[i] ?? s.label,
+        show: shown?.[i + 1] ?? true,
         scale: s.scale === "y2" ? "y2" : "y",
         stroke,
         width: s.width ?? 2,
@@ -213,7 +215,13 @@ export function buildChart(opts: ChartOpts): ChartHandle {
         focus: { prox: 24 },
         points: { size: 7 },
       },
-      scales: yScalesForData(lastData, opts.series, opts.yLabel, opts.y2Label),
+      scales: yScalesForData(
+        lastData,
+        opts.series,
+        opts.yLabel,
+        opts.y2Label,
+        shown ? (seriesIndex) => shown[seriesIndex] !== false : undefined,
+      ),
       axes,
       series: seriesDefs,
       hooks: {
@@ -240,6 +248,16 @@ export function buildChart(opts: ChartOpts): ChartHandle {
     if (Array.isArray(y2r) && y2r.length >= 2) {
       chart.setScale("y2", { min: y2r[0] as number, max: y2r[1] as number });
     }
+  }
+
+  /** New labels / x formatter need a new uPlot: keep the series the user hid via the legend. */
+  function rebuild() {
+    if (!chart) return;
+    const data = chart.data;
+    const w = chart.width;
+    const shown = chart.series.map((s) => s.show !== false);
+    chart.destroy();
+    chart = new uPlot(makeOptions(w, shown), data, canvas);
   }
 
   function ensure() {
@@ -297,20 +315,14 @@ export function buildChart(opts: ChartOpts): ChartHandle {
       applyScales();
     },
     setSeriesLabels(labels: string[]) {
+      if (labels.length === seriesLabels.length && labels.every((l, i) => l === seriesLabels[i])) return;
       seriesLabels = [...labels];
-      if (!chart) return;
-      const data = chart.data;
-      const w = chart.width;
-      chart.destroy();
-      chart = new uPlot(makeOptions(w), data, canvas);
+      rebuild();
     },
     setXFormat(fn: (v: number) => string) {
+      if (fn === xFormat) return;
       xFormat = fn;
-      if (!chart) return;
-      const data = chart.data;
-      const w = chart.width;
-      chart.destroy();
-      chart = new uPlot(makeOptions(w), data, canvas);
+      rebuild();
     },
     resize() {
       ensure();

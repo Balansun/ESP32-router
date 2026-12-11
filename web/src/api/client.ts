@@ -351,7 +351,7 @@ export const api = {
   },
   getHistoryEnergyDailyRangeAll: async (
     fromDateIso: string,
-    toDateIso: string,
+    toDateIso: string | undefined,
     opts?: FetchOpts,
   ): Promise<HistoryEnergyDaily> => {
     const pageLimit = 10;

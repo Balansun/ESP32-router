@@ -16,6 +16,18 @@ export function padSeries(values: number[], length: number): number[] {
   return [...values, ...Array(length - values.length).fill(0)];
 }
 
+/** Like padSeries, but missing points are null (a chart gap, not 0); an absent series is all gaps. */
+export function padSeriesGaps(values: number[], length: number): (number | null)[] {
+  const out: (number | null)[] = values.slice(0, length);
+  while (out.length < length) out.push(null);
+  return out;
+}
+
+/** Temperature ring samples: 0 means "no sample" in firmware, so chart it as a gap. */
+export function temperatureSeriesGaps(values: number[]): (number | null)[] {
+  return values.map((v) => (typeof v === "number" && Number.isFinite(v) && v > -100 && v !== 0 ? v : null));
+}
+
 export function powerHasSignal(
   house: number[],
   triac: number[] = [],

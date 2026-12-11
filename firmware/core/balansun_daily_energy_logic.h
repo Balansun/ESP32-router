@@ -13,12 +13,68 @@ inline int balansun_history_ring_index(int idx_today, int logical_idx, int capac
 
 /**
  * Midnight rollover: returns the slot that receives the finished day (today's slot, as the readers
- * see it) and advances idx_today to the new day's slot.
+ * see it) and advances idx_today by `steps` days (see balansun_history_rollover_steps) to the new
+ * day's slot. The caller zeroes the `steps` slots after the finished one (missed days, new today).
  */
-inline int balansun_history_rollover(int &idx_today, int capacity) {
+inline int balansun_history_rollover(int &idx_today, int capacity, int steps = 1) {
   const int finished = idx_today;
-  idx_today = (idx_today + 1 + capacity) % capacity;
+  idx_today = (idx_today + steps % capacity + capacity) % capacity;
   return finished;
+}
+
+/** Slots to advance for a date change of day_gap days: 1 when unknown or backwards, at most capacity. */
+inline int balansun_history_rollover_steps(long day_gap, int capacity) {
+  if (day_gap < 1) return 1;
+  return day_gap > capacity ? capacity : static_cast<int>(day_gap);
+}
+
+/** Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's days_from_civil). */
+inline long balansun_days_from_civil(int y, int m, int d) {
+  y -= m <= 2 ? 1 : 0;
+  const long era = (y >= 0 ? y : y - 399) / 400;
+  const long yoe = y - era * 400;
+  const long doy = (153L * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+inline bool balansun_civil_date_valid(int y, int m, int d) {
+  static const int kDaysInMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  if (y < 1970 || y > 9999 || m < 1 || m > 12 || d < 1) return false;
+  const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+  return d <= kDaysInMonth[m - 1] + ((m == 2 && leap) ? 1 : 0);
+}
+
+/** Parses `n` ASCII digits; false on any non-digit (a short string stops at its NUL). */
+inline bool balansun_parse_digits(const char *s, int n, int &out) {
+  out = 0;
+  for (int i = 0; i < n; i++) {
+    if (s[i] < '0' || s[i] > '9') return false;
+    out = out * 10 + (s[i] - '0');
+  }
+  return true;
+}
+
+/** Day number of a "ddmmyyyy" stamp (currentDateStr / strftime "%d%m%Y"); false if not a real date. */
+inline bool balansun_ddmmyyyy_days(const char *s, long &days) {
+  int d = 0, m = 0, y = 0;
+  if (!s || !balansun_parse_digits(s, 2, d) || !balansun_parse_digits(s + 2, 2, m) ||
+      !balansun_parse_digits(s + 4, 4, y) || s[8] != '\0' || !balansun_civil_date_valid(y, m, d)) {
+    return false;
+  }
+  days = balansun_days_from_civil(y, m, d);
+  return true;
+}
+
+/** Day number of a "yyyy-mm-dd" date; false if malformed or not a real date. */
+inline bool balansun_iso_date_days(const char *s, long &days) {
+  int d = 0, m = 0, y = 0;
+  if (!s || !balansun_parse_digits(s, 4, y) || s[4] != '-' || !balansun_parse_digits(s + 5, 2, m) ||
+      s[7] != '-' || !balansun_parse_digits(s + 8, 2, d) || s[10] != '\0' || !balansun_civil_date_valid(y, m, d)) {
+    return false;
+  }
+  days = balansun_days_from_civil(y, m, d);
+  return true;
 }
 
 inline void balansun_daily_energy_sanitize_metrics(long &ch1ImportWh,

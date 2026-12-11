@@ -7,7 +7,9 @@ import {
   formatPowerAxisSeconds,
   maxAbs,
   padSeries,
+  padSeriesGaps,
   powerHasSignal,
+  temperatureSeriesGaps,
 } from "../src/utils/historyPower";
 import {
   energyDayIsoDates as energyDates,
@@ -53,6 +55,16 @@ describe("historyPower", () => {
 
   it("padSeries truncates when longer than target", () => {
     expect(padSeries([1, 2, 3, 4], 2)).toEqual([1, 2]);
+  });
+
+  it("padSeriesGaps pads with gaps and turns an absent series into gaps", () => {
+    expect(padSeriesGaps([10, 0], 3)).toEqual([10, 0, null]);
+    expect(padSeriesGaps([], 2)).toEqual([null, null]);
+    expect(padSeriesGaps([1, 2, 3], 2)).toEqual([1, 2]);
+  });
+
+  it("temperatureSeriesGaps charts the firmware's 0 (no sample) as a gap", () => {
+    expect(temperatureSeriesGaps([0, 0, 54.5, -127, 21])).toEqual([null, null, 54.5, null, 21]);
   });
 
   it("apparentHasSignal", () => {

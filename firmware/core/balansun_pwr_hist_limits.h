@@ -27,6 +27,27 @@ inline constexpr const char kBalansunPwrHistDefaultWindow[] = "24h";
 inline constexpr const char kBalansunPwrHistDefaultWindow[] = "48h";
 #endif
 
+/** 5-min slots in a "24h" window (the whole ring on 24 h builds). */
+constexpr int kBalansunPwrHist24hSlots = kBalansunPwrHist5mnSlots < 288 ? kBalansunPwrHist5mnSlots : 288;
+
+/**
+ * Decimates the `span` newest samples of a ring into at most max_points points `step` slots apart,
+ * the last one on the newest sample; the API reports sample_period_s as base period × step.
+ */
+inline void balansun_pwr_hist_decimate(int span, int max_points, int &step, int &count) {
+  if (span < 1) span = 1;
+  if (max_points < 1) max_points = 1;
+  step = (span + max_points - 1) / max_points;
+  if (step < 1) step = 1;
+  count = (span - 1) / step + 1;
+}
+
+/** Ring slot of decimated point k (0 = oldest, count-1 = newest); next_write is the ring's write index. */
+inline int balansun_pwr_hist_slot(int next_write, int ring, int step, int count, int k) {
+  const int back = (count - 1 - k) * step;
+  return ((next_write - 1 - back) % ring + ring) % ring;
+}
+
 /** Quantize live probe °C to one decimal for power-history rings (0 = no sample). */
 inline float balansun_history_temperature_sample(float t) {
   if (t <= -100.f) return 0.f;

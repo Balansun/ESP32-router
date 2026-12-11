@@ -29,7 +29,6 @@ bool eepromHistoryImportDailyMetrics(
     const long ch2ImportWh[],
     const long ch2ExportWh[],
     int count,
-    const char *latestDateIso,
     String &err);
 /** Flush staged daily ring to NVS when pending (also called from balansun_loop). */
 void eepromHistoryServicePendingCommit(void);

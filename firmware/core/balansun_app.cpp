@@ -284,6 +284,12 @@ void balansun_loop(void) {
       balansun_daily_energy_tick();
       // ponytail: keep HTTP snapshot coherent with MQTT payload after day-energy tick.
       BalansunPublishFromGlobals();
+    } else {
+      // ponytail: like the 5-min ring — a skipped slot kept the power from one ring lap earlier.
+      tabPwHouse_2s[IdxStock2s] = 0;
+      tabPw_Triac_2s[IdxStock2s] = 0;
+      tabPvaHouse_2s[IdxStock2s] = 0;
+      tabPva_Triac_2s[IdxStock2s] = 0;
     }
     tabTemperature_2s[IdxStock2s] = balansun_history_temperature_sample(temperature);
     if (meter_reading_valid || temperature > -100) {
@@ -453,8 +459,16 @@ void balansun_daily_energy_reset_day_floors(void) {
   g_day_floor_second_export_wh = 0;
 }
 
+/** A new J0 (first reading of the day, meter counter reset) must survive a reboot later today. */
+static void persist_day_anchors_if_changed(const long (&before)[4]) {
+  if (currentDateStr.empty()) return;
+  if (EAS_M_J0 == before[0] && EAI_M_J0 == before[1] && EAS_T_J0 == before[2] && EAI_T_J0 == before[3]) return;
+  eepromPersistDayAnchors();
+}
+
 void balansun_daily_energy_tick(void) {
   if (!time_sync_valid) return;
+  const long anchorsBefore[4] = {EAS_M_J0, EAI_M_J0, EAS_T_J0, EAI_T_J0};
   const bool pmqttDayFromBroker =
       balansun_active_source_get() == SourceId::Pmqtt && pmqtt_bindings_provides_day_energy();
   const bool defer_ch2_tick =
@@ -499,6 +513,7 @@ void balansun_daily_energy_tick(void) {
                                   g_day_floor_second_import_wh,
                                   g_day_floor_second_export_wh);
     }
+    persist_day_anchors_if_changed(anchorsBefore);
     return;
   }
   /* Pmqtt: day energies come from MQTT bindings; still track J0 anchors from cumulative totals. */
@@ -510,6 +525,7 @@ void balansun_daily_energy_tick(void) {
     (void)balansun_daily_energy_wh(static_cast<long>(second_energy_export_wh), EAI_T_J0,
                                    g_day_floor_second_export_wh);
   }
+  persist_day_anchors_if_changed(anchorsBefore);
 }
 
 void time_sync_notification(struct timeval *tv) {

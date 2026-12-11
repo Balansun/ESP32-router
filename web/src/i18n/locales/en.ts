@@ -262,6 +262,7 @@ export const en = {
     resetHistoryConfirm:
       "Clear power buffers and daily energy counters on the device? This cannot be undone.",
     resetDone: "History cleared",
+    resetError: "Could not reset history on the device.",
     loadError: "Could not load history from the device.",
     noDataYet:
       "No power history recorded yet. Check that the measurement source is configured and receiving data.",

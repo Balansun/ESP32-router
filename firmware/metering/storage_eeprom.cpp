@@ -230,17 +230,6 @@ bool parse_ddmmyyyy_to_iso(const String &ddmmyyyy, String &isoOut) {
   return true;
 }
 
-bool parse_iso_to_ddmmyyyy(const String &iso, String &ddmmyyyyOut) {
-  if (iso.length() != 10 || iso.charAt(4) != '-' || iso.charAt(7) != '-') return false;
-  const int y = iso.substring(0, 4).toInt();
-  const int m = iso.substring(5, 7).toInt();
-  const int d = iso.substring(8, 10).toInt();
-  if (d < 1 || d > 31 || m < 1 || m > 12 || y < 1970) return false;
-  char out[16];
-  snprintf(out, sizeof(out), "%02d%02d%04d", d, m, y);
-  ddmmyyyyOut = String(out);
-  return true;
-}
 } // namespace
 
 static void extension_fields_to_globals(const EepromExtensionFields &f) {
@@ -609,6 +598,13 @@ void eepromClearConsumptionHistory() {
   intraday_day_nvs_clear();
   currentDateStr.clear();
   idxPromDuJour = 0;
+  // ponytail: RAM anchors, floors and CH2 integration made the daily tick restore today's totals.
+  EAS_T_J0 = 0;
+  EAI_T_J0 = 0;
+  EAS_M_J0 = 0;
+  EAI_M_J0 = 0;
+  balansun_daily_energy_reset_day_floors();
+  balansun_ch2_integrated_set(0, 0);
   if (history_use_nvs()) {
     history_nvs_clear_slots(history_days_capacity());
     history_ring_cache_invalidate();
@@ -652,6 +648,15 @@ void eepromLoadMorningDayEnergy(void) {
   // ponytail: do not bump cumulative to J0 before first meter read — zeros day export at boot.
 }
 
+void eepromPersistDayAnchors(void) {
+  EEPROM.writeULong(kEepromAdrTriacImportJ0, EAS_T_J0);
+  EEPROM.writeULong(adr_E_T_injecte0, EAI_T_J0);
+  EEPROM.writeULong(kEepromAdrHouseImportJ0, EAS_M_J0);
+  EEPROM.writeULong(adr_E_M_injecte0, EAI_M_J0);
+  eeprom_write_str_at(adr_currentDateStr, currentDateStr);
+  balansun_eeprom_commit();
+}
+
 
 void balansun_on_clock_tick() {
   if (time_sync_valid) {
@@ -676,21 +681,28 @@ void balansun_on_clock_tick() {
         // and left a stale EEPROM date that later triggered a bogus mid-day rollover after reboot.
         return;
       }
-      if (!currentDateStr.empty()) {
+      const bool firstDay = currentDateStr.empty();
+      if (!firstDay) {
         // ponytail: no Serial2 poll from core 1 here — it raced the core 0 JSY poll and usually failed,
         // which skipped the rollover. Use the last values polled by the metering task.
         const int cap = history_days_capacity();
         // Persist complete CH1/CH2 day metrics in the finished day's slot (readers treat slot
-        // idxPromDuJour as "today"), then advance and clear the new day's slot.
+        // idxPromDuJour as "today"), then advance one slot per elapsed day and clear the days the
+        // device missed and the new day (one step per date change shifted every older day).
+        long prevDay = 0;
+        long newDay = 0;
+        const bool daysKnown =
+            balansun_ddmmyyyy_days(currentDateStr.c_str(), prevDay) && balansun_ddmmyyyy_days(dayBuf, newDay);
+        const int steps = balansun_history_rollover_steps(daysKnown ? newDay - prevDay : 1, cap);
         const long ch1Import = long(house_day_energy_import_wh);
         const long ch1Export = long(house_day_energy_export_wh);
         const long ch2Import = long(second_day_energy_import_wh);
         const long ch2Export = long(second_day_energy_export_wh);
         int idxToday = idxPromDuJour;
-        const int finishedSlot = balansun_history_rollover(idxToday, cap);
+        const int finishedSlot = balansun_history_rollover(idxToday, cap, steps);
         history_write_slot(finishedSlot, ch1Import, ch1Export, ch2Import, ch2Export);
+        for (int k = 1; k <= steps; k++) history_write_slot((finishedSlot + k) % cap, 0, 0, 0, 0);
         idxPromDuJour = idxToday;
-        history_write_slot(idxPromDuJour, 0, 0, 0, 0);
         // J0 = 0 when a counter has no reading yet: balansun_daily_energy_wh anchors on the first one.
         EEPROM.writeULong(kEepromAdrTriacImportJ0, second_energy_import_wh > 0 ? long(second_energy_import_wh) : 0);
         EEPROM.writeULong(adr_E_T_injecte0, second_energy_export_wh > 0 ? long(second_energy_export_wh) : 0);
@@ -711,6 +723,9 @@ void balansun_on_clock_tick() {
         second_day_energy_export_wh = 0;
       }
       currentDateStr.assign(dayBuf);
+      // ponytail: the first date (fresh install / history reset) stayed in RAM only, so a reboot that
+      // day no longer matched the intraday NVS and restarted the day at 0.
+      if (firstDay) eepromPersistDayAnchors();
     }
   }
 }
@@ -731,6 +746,8 @@ int eepromHistoryDaysCapacity(void) { return history_days_capacity(); }
 int eepromHistoryDaysRetained(void) { return kHistoryDaysRetained; }
 
 bool eepromHistoryReferenceDateIso(String &isoOut) {
+  // The ring's own day: the wall clock runs ahead of it while a midnight rollover is pending.
+  if (!currentDateStr.empty() && parse_ddmmyyyy_to_iso(String(currentDateStr.c_str()), isoOut)) return true;
   if (time_sync_valid) {
     time_t now = time(NULL);
     struct tm dTm;
@@ -810,8 +827,10 @@ bool eepromHistoryImportDailyMetrics(
     const long ch2ImportWh[],
     const long ch2ExportWh[],
     int count,
-    const char *latestDateIso,
     String &err) {
+  // Rows are oldest first and the last one is the ring's current day (the caller places them by
+  // date). currentDateStr is left as is: setting it to the CSV's last date made the next tick run a
+  // rollover that overwrote that day with today's running totals.
   const int cap = history_days_capacity();
   if (count <= 0) {
     err = "csv has no valid data rows";
@@ -840,17 +859,6 @@ bool eepromHistoryImportDailyMetrics(
       if ((i % 8) == 0) delay(0);
     }
     history_mark_nvs_pending();
-    if (latestDateIso == nullptr || latestDateIso[0] == '\0') {
-      err = "invalid latest ISO date";
-      return false;
-    }
-    String dayStampStr;
-    if (!parse_iso_to_ddmmyyyy(String(latestDateIso), dayStampStr)) {
-      err = "invalid latest ISO date";
-      return false;
-    }
-    currentDateStr.assign(dayStampStr.c_str());
-    eeprom_write_str_at(adr_currentDateStr, currentDateStr);
     EEPROM.writeUShort(adr_lastStockConso, idxPromDuJour);
     balansun_eeprom_commit();
     return true;
@@ -872,17 +880,6 @@ bool eepromHistoryImportDailyMetrics(
       return false;
     }
   }
-  if (latestDateIso == nullptr || latestDateIso[0] == '\0') {
-    err = "invalid latest ISO date";
-    return false;
-  }
-  String dayStampStr;
-  if (!parse_iso_to_ddmmyyyy(String(latestDateIso), dayStampStr)) {
-    err = "invalid latest ISO date";
-    return false;
-  }
-  currentDateStr.assign(dayStampStr.c_str());
-  eeprom_write_str_at(adr_currentDateStr, currentDateStr);
   EEPROM.writeUShort(adr_lastStockConso, idxPromDuJour);
   balansun_eeprom_commit();
   return true;

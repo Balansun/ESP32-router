@@ -262,6 +262,7 @@ export const fr = {
     resetHistoryConfirm:
       "Effacer les buffers de puissance et les compteurs d’énergie ? Irréversible.",
     resetDone: "Historique effacé",
+    resetError: "Impossible de réinitialiser l’historique sur l’appareil.",
     loadError: "Impossible de charger l’historique depuis l’appareil.",
     noDataYet:
       "Aucun historique de puissance enregistré. Vérifiez que la source de mesure est configurée et reçoit des données.",

@@ -4,6 +4,8 @@
 void eepromInit(void);
 void eepromClearConsumptionHistory(void);
 void eepromLoadMorningDayEnergy(void);
+/** Saves today's J0 anchors and date to flash (first day, or a J0 re-anchored later in the day). */
+void eepromPersistDayAnchors(void);
 void balansun_on_clock_tick(void);
 void loadConfigFromEeprom(void);
 unsigned long eepromReadLayoutKey(void);

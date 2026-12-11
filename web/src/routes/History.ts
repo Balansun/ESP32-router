@@ -21,6 +21,7 @@ import {
   energyDayIsoDates,
   historyDailyDayCount,
   historyEnergyDaySpan,
+  toIsoDateLocal,
 } from "../utils/historyEnergy";
 import { buildHistoryDailyImportCsv } from "../utils/historyDailyCsv";
 import { hasTriac } from "../utils/firmwareCaps";
@@ -29,8 +30,9 @@ import {
   buildPowerTimeAxisSeconds,
   formatPowerAxisHours,
   formatPowerAxisSeconds,
-  padSeries,
+  padSeriesGaps,
   powerHasSignal,
+  temperatureSeriesGaps,
 } from "../utils/historyPower";
 import { buildPageHeader } from "../components/ui/pageHeader";
 import { pmqttBindingsMissing } from "../utils/pmqttBindings";
@@ -161,7 +163,7 @@ export function mountHistory(ctx: RouteCtx): () => void {
       number[],
       number[],
     ],
-    xFormat: (v) => formatPowerAxisHours(v),
+    xFormat: formatPowerAxisHours,
   });
 
   const tempChart = buildChart({
@@ -171,7 +173,7 @@ export function mountHistory(ctx: RouteCtx): () => void {
     intLegend: false,
     series: [{ label: T.home.temperature, color: "var(--c-temp)", unit: "°C" }],
     data: [[0], [0]] as unknown as [number[], number[]],
-    xFormat: (h) => formatPowerAxisHours(h),
+    xFormat: formatPowerAxisHours,
   });
   const energyChart = buildChart({
     title: T.history.chart1yEnergyTitle,
@@ -357,15 +359,14 @@ export function mountHistory(ctx: RouteCtx): () => void {
       ? buildPowerTimeAxisSeconds(n, periodS)
       : buildPowerTimeAxisHours(n, periodS);
 
-    powerChart.setXFormat((v) =>
-      is10m ? formatPowerAxisSeconds(v) : formatPowerAxisHours(v),
-    );
+    powerChart.setXFormat(is10m ? formatPowerAxisSeconds : formatPowerAxisHours);
+    // Absent series (no VA on the 24/48 h windows) are gaps, not 0.
     powerChart.setData([
       xs,
-      padSeries(m, n),
-      padSeries(tr, n),
-      padSeries(vaM, n),
-      padSeries(vaT, n),
+      padSeriesGaps(m, n),
+      padSeriesGaps(tr, n),
+      padSeriesGaps(vaM, n),
+      padSeriesGaps(vaT, n),
     ] as unknown as [number[], number[], number[], number[], number[]]);
 
     updateNoDataBanner(j);
@@ -379,10 +380,8 @@ export function mountHistory(ctx: RouteCtx): () => void {
       const xst = is10m
         ? buildPowerTimeAxisSeconds(t.length, periodS)
         : buildPowerTimeAxisHours(t.length, periodS);
-      tempChart.setXFormat((v) =>
-        is10m ? formatPowerAxisSeconds(v) : formatPowerAxisHours(v),
-      );
-      tempChart.setData([xst, t] as unknown as [number[], number[]]);
+      tempChart.setXFormat(is10m ? formatPowerAxisSeconds : formatPowerAxisHours);
+      tempChart.setData([xst, temperatureSeriesGaps(t)] as unknown as [number[], number[]]);
     }
   }
 
@@ -452,12 +451,17 @@ export function mountHistory(ctx: RouteCtx): () => void {
     }
     const csv = buildHistoryDailyImportCsv(lastEnergy, deviceDateTime);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
     const a = h("a", {
-      href: URL.createObjectURL(blob),
+      href: url,
       download: "balansun-history-daily.csv",
+      style: "display:none",
     }) as HTMLAnchorElement;
+    document.body.append(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    a.remove();
+    // A synchronous revoke can cancel the download before the browser has fetched the blob.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function confirmReset() {
@@ -470,7 +474,12 @@ export function mountHistory(ctx: RouteCtx): () => void {
           label: T.reset,
           kind: "danger",
           onClick: async () => {
-            await api.resetHistory({ signal });
+            try {
+              await api.resetHistory({ signal });
+            } catch {
+              toast(T.history.resetError, "error");
+              return;
+            }
             toast(T.history.resetDone, "success");
             await loadPower();
             await loadEnergy();
@@ -522,13 +531,14 @@ export function mountHistory(ctx: RouteCtx): () => void {
       const nowIso =
         lastEnergy?.reference_date_iso ??
         (deviceDateTime ? energyDayIsoDates(1, undefined, deviceDateTime)[0] : undefined) ??
-        new Date().toISOString().slice(0, 10);
+        toIsoDateLocal(new Date());
       const span = historyEnergyDaySpan(
         lastEnergy,
         deviceInfo.get()?.capabilities?.history_days_retained,
       );
       const fromIso = isoDateShiftDays(nowIso, -(span - 1)) ?? nowIso;
-      const j = await api.getHistoryEnergyDailyRangeAll(fromIso, nowIso, { signal });
+      // No to_date: the device's newest day is its today (a stale or UTC date dropped today's row).
+      const j = await api.getHistoryEnergyDailyRangeAll(fromIso, undefined, { signal });
       applyEnergy(j);
     } catch {
       toast(T.history.loadError, "error");
