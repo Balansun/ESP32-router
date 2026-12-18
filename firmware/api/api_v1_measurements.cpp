@@ -17,6 +17,7 @@
 #include "balansun_temperature.h"
 #include "balansun_triac_sync_logic.h"
 #include "triac_api_shim.h"
+#include "balansun_zc_rate_logic.h"
 #include <esp_system.h>
 void handle_get_measurements() {
   API_AUTH_GUARD();
@@ -71,9 +72,11 @@ void handle_get_tariff_tempo() {
 
 void handle_get_system() {
   API_AUTH_GUARD();
-  int itIn = 0;
-  int itRaw = 0;
-  TriacReadAndResetCounters(itIn, itRaw);
+  // Per-second ZC rate since this endpoint's previous call; counters are never reset here.
+  static BalansunZcRateWindow s_zc_window;
+  uint32_t zcIn = 0, zcRaw = 0, itIn = 0, itRaw = 0;
+  TriacReadCounters(zcIn, zcRaw);
+  balansun_zc_rate_sample(s_zc_window, zcIn, zcRaw, millis(), &itIn, &itRaw);
   int T = int(millis() / 36000);
   float hoursUp = float(T) / 100.0f;
   BalansunJsonDoc _balansunJsonPool4 = balansun_json_doc_alloc(1536);

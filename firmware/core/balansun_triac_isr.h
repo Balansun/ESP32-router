@@ -20,9 +20,10 @@ extern volatile int triac_delay_percent;
 
 extern volatile int16_t zc_sync_state;
 
-extern volatile int IT_half_period;
+/** Monotonic ZC edge counters (raw / debounced). Only the ISR writes them; readers take deltas. */
+extern volatile uint32_t IT_half_period;
 
-extern volatile int IT_half_period_in;
+extern volatile uint32_t IT_half_period_in;
 
 extern hw_timer_t *timer;
 
@@ -46,6 +47,14 @@ void balansun_triac_refresh_dim_gpio_mask(void);
 
 /** Attach ZC ISR once mains edges are seen (avoids floating-pin IRQ storms on bench). */
 void balansun_triac_enable_zc_interrupt(void);
+
+/** Detach the ZC ISR (IRQ storm guard); balansun_triac_enable_zc_interrupt() re-attaches. */
+void balansun_triac_disable_zc_interrupt(void);
+
+bool balansun_triac_zc_interrupt_attached(void);
+
+/** millis() when the ZC ISR was last attached (0 = never). */
+unsigned long balansun_triac_zc_attached_since_ms(void);
 
 /** Arm the 100 µs phase timer after the first zero-cross (call from main loop). */
 

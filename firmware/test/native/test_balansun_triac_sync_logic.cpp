@@ -19,5 +19,8 @@ TEST(BalansunTriacSync, ZcStatesOnRouter) {
   EXPECT_EQ(balansun_triac_sync_state_from_zc(2, caps), BalansunTriacSyncState::Acquiring);
   EXPECT_STREQ(balansun_triac_sync_state_wire(BalansunTriacSyncState::Acquiring), "acquiring");
   EXPECT_EQ(balansun_triac_sync_state_from_zc(5, caps), BalansunTriacSyncState::Synced);
+  EXPECT_EQ(balansun_triac_sync_state_from_zc(4, caps), BalansunTriacSyncState::Synced);
+  EXPECT_EQ(balansun_triac_sync_state_from_zc(3, caps), BalansunTriacSyncState::Synced);
+  EXPECT_EQ(balansun_triac_sync_state_from_zc(1, caps), BalansunTriacSyncState::Acquiring);
   EXPECT_STREQ(balansun_triac_sync_state_wire(BalansunTriacSyncState::Synced), "synced");
 }

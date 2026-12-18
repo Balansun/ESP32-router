@@ -11,6 +11,8 @@
 #include "balansun_mains_profile.h"
 #include "balansun_triac_isr.h"
 #include "triac_api_shim.h"
+#include "balansun_hw_presence.h"
+#include "balansun_zc_rate_logic.h"
 
 #include <ctime>
 
@@ -36,14 +38,40 @@ static const char *phase_wire(Phase p) {
   }
 }
 unsigned long g_phase_start_ms = 0;
-int g_zc_total = 0;
+BalansunZcRateWindow g_zc_window;
 bool g_boot_self_test_pending = false;
+unsigned long g_last_auto_rerun_ms = 0;
 
-bool boot_self_test_prerequisites_met() {
+/** Let the ZC ISR run a few seconds so the sync state settles before sampling. */
+constexpr unsigned long kZcSettleMs = 3000UL;
+/** Re-run a failed ZC/triac self-test once live ZC has been healthy this long. */
+constexpr unsigned long kAutoRerunZcOkMs = 10000UL;
+/** At most one automatic re-run per hour (each run persists to EEPROM). */
+constexpr unsigned long kAutoRerunMinIntervalMs = 3600000UL;
+
+bool zc_settled(unsigned long now_ms) {
+  const unsigned long since = balansun_triac_zc_attached_since_ms();
+  return since != 0 && (now_ms - since) >= kZcSettleMs;
+}
+
+bool boot_self_test_prerequisites_met(unsigned long now_ms) {
   if (!balansun_api_telemetry_ready()) {
     return false;
   }
+  if (!zc_settled(now_ms)) {
+    return false;
+  }
   return last_metering_task_ms > 0 && (time_sync_valid || meter_reading_valid);
+}
+
+bool auto_rerun_due(unsigned long now_ms) {
+  if (g_self_test.skipped || g_self_test.run_epoch == 0) return false;
+  if (g_self_test.zc_ok && g_self_test.triac_ok) return false;
+  const unsigned long ok_since = balansun_hw_presence_zc_ok_since_ms();
+  if (ok_since == 0 || (now_ms - ok_since) < kAutoRerunZcOkMs) return false;
+  if (zc_sync_state <= 0) return false;
+  if (g_last_auto_rerun_ms != 0 && (now_ms - g_last_auto_rerun_ms) < kAutoRerunMinIntervalMs) return false;
+  return true;
 }
 }  // namespace
 
@@ -83,7 +111,9 @@ void balansun_self_test_start_run() {
   g_self_test.zc_edges_per_sec = 0;
   g_phase = Phase::ZcSample;
   g_phase_start_ms = millis();
-  g_zc_total = 0;
+  uint32_t in = 0, raw = 0;
+  TriacReadCounters(in, raw);
+  balansun_zc_rate_prime(g_zc_window, in, raw, g_phase_start_ms);
 }
 
 bool balansun_self_test_blocks_outputs() { return false; }
@@ -97,7 +127,10 @@ uint32_t balansun_self_test_stamp_run_epoch() {
 
 void balansun_self_test_tick(unsigned long now_ms) {
   if (g_phase == Phase::Idle) {
-    if (g_boot_self_test_pending && !g_self_test.skipped && boot_self_test_prerequisites_met()) {
+    if (g_boot_self_test_pending && !g_self_test.skipped && boot_self_test_prerequisites_met(now_ms)) {
+      balansun_self_test_start_run();
+    } else if (!g_boot_self_test_pending && auto_rerun_due(now_ms)) {
+      g_last_auto_rerun_ms = now_ms == 0 ? 1 : now_ms;
       balansun_self_test_start_run();
     } else {
       return;
@@ -107,17 +140,13 @@ void balansun_self_test_tick(unsigned long now_ms) {
   if (g_phase == Phase::Idle) return;
 
   if (g_phase == Phase::ZcSample) {
-    int in_d = 0, raw = 0;
-    TriacReadAndResetCounters(in_d, raw);
-    g_zc_total += in_d;
     if ((now_ms - g_phase_start_ms) >= 1000UL) {
-      g_self_test.zc_edges_per_sec = (uint16_t)g_zc_total;
-      const uint32_t hz = balansun_mains_effective_frequency_hz();
-      const int expect = (hz >= 55) ? 110 : 90;
-      const int tol = (hz >= 55) ? 25 : 20;
-      g_self_test.zc_ok =
-          g_self_test.zc_edges_per_sec >= (uint16_t)(expect - tol) &&
-          g_self_test.zc_edges_per_sec <= (uint16_t)(expect + tol + 40);
+      uint32_t in = 0, raw = 0;
+      TriacReadCounters(in, raw);
+      uint32_t in_s = 0, raw_s = 0;
+      balansun_zc_rate_sample(g_zc_window, in, raw, now_ms, &in_s, &raw_s);
+      g_self_test.zc_edges_per_sec = (uint16_t)(in_s > 0xFFFFu ? 0xFFFFu : in_s);
+      g_self_test.zc_ok = balansun_zc_self_test_band_ok(in_s, balansun_mains_effective_frequency_hz());
       g_phase = Phase::TriacDry;
       g_phase_start_ms = now_ms;
     }

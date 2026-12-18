@@ -184,6 +184,8 @@ void balansun_setup(void) {
   balansun_regulation_state_init();
   balansun_pulse_modes_init_tables();
   balansun_triac_hw_init();
+  /* Attach ZC right away: polling the pin from loop() cannot see 50 Hz edges when the loop is slow. */
+  balansun_triac_enable_zc_interrupt();
   balansun_self_test_on_boot();
 #endif
 

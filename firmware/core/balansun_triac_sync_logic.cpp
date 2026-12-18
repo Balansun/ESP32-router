@@ -7,7 +7,9 @@ BalansunTriacSyncState balansun_triac_sync_state_from_zc(int16_t zc_sync_state, 
   if (zc_sync_state < 0) {
     return BalansunTriacSyncState::Fallback10ms;
   }
-  if (zc_sync_state >= 5) {
+  // ZC adds +3 (capped at 5) per edge and the 10 ms tick subtracts 1, so a locked 50/60 Hz
+  // signal oscillates 5 -> 4 (-> 3 with timer jitter). Anything >= 3 means edges keep arriving.
+  if (zc_sync_state >= 3) {
     return BalansunTriacSyncState::Synced;
   }
   if (zc_sync_state > 0) {

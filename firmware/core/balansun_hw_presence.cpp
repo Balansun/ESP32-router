@@ -8,6 +8,7 @@
 #include "balansun_source.h"
 #include "balansun_source_types.h"
 #include "balansun_triac_isr.h"
+#include "balansun_zc_rate_logic.h"
 #include "balansun_temperature.h"
 #include "triac_api_shim.h"
 
@@ -17,13 +18,18 @@
 namespace {
 
 constexpr uint8_t kMissStreakWarn = 8;
-constexpr uint16_t kZcEdgesMinPerSec = 20;
+constexpr unsigned long kZcStormRetryMs = 30000UL;
+/** Consecutive bad 1 s windows before zero-cross is reported missing (no flapping on a glitch). */
+constexpr uint8_t kZcMissingAfterBadWindows = 10;
 
 unsigned long g_last_zc_sample_ms = 0;
-uint16_t g_zc_edges_per_sec = 0;
-bool g_zc_isr_attached = false;
-int g_zc_poll_prev_level = LOW;
-uint16_t g_zc_poll_edges_sec = 0;
+uint32_t g_zc_edges_per_sec = 0;
+BalansunZcHealth g_zc_health = BalansunZcHealth::Missing;
+BalansunZcRateWindow g_zc_window;
+bool g_zc_storm_detached = false;
+unsigned long g_zc_storm_since_ms = 0;
+unsigned long g_zc_ok_since_ms = 0;
+uint8_t g_zc_bad_streak = 0;
 uint8_t g_jsy_miss_streak = 0;
 bool g_jsy_uart_ready = false;
 bool g_jsy_uart_attempted = false;
@@ -83,29 +89,46 @@ bool jsy_source_active() {
 }
 
 void sample_zero_cross_window() {
-  g_last_zc_sample_ms = 0;
-  g_zc_poll_edges_sec = 0;
-  g_zc_poll_prev_level = digitalRead(g_pins.zero_cross);
+  // Own 1 s window over the monotonic counters: does not disturb the periodic tick.
+  BalansunZcRateWindow w;
+  uint32_t in = 0, raw = 0;
+  TriacReadCounters(in, raw);
+  balansun_zc_rate_prime(w, in, raw, millis());
   const unsigned long start = millis();
-  while ((millis() - start) < 1100UL) {
-    balansun_hw_presence_tick(millis());
+  while ((millis() - start) < 1000UL) {
     delay(10);
     esp_task_wdt_reset();
   }
+  TriacReadCounters(in, raw);
+  uint32_t in_s = 0, raw_s = 0;
+  if (balansun_zc_rate_sample(w, in, raw, millis(), &in_s, &raw_s)) {
+    g_zc_edges_per_sec = in_s;
+    if (!g_zc_storm_detached) {
+      g_zc_health = balansun_zc_classify(in_s, raw_s);
+    }
+  }
 }
+
+bool zc_ok_now() { return !g_zc_storm_detached && g_zc_health == BalansunZcHealth::Ok; }
 
 void append_zero_cross_item(JsonObject o) {
 #ifndef METER_ONLY_BUILD
-  const bool zc_ok = g_zc_edges_per_sec >= kZcEdgesMinPerSec;
-  write_item(o, "zero_cross", "zero_cross", zc_ok ? state_ok() : state_missing(),
-             zc_ok ? "Mains zero-cross detected" : "No zero-cross edges on GPIO (check Z-C wiring)",
-             g_pins.zero_cross);
+  const bool zc_ok = zc_ok_now();
+  char detail[80];
+  if (zc_ok) {
+    snprintf(detail, sizeof(detail), "Mains zero-cross detected (%u edges/s)", (unsigned)g_zc_edges_per_sec);
+  } else if (g_zc_storm_detached || g_zc_health == BalansunZcHealth::Storm) {
+    snprintf(detail, sizeof(detail), "Zero-cross input noisy (IRQ storm), retrying");
+  } else {
+    snprintf(detail, sizeof(detail), "No zero-cross edges on GPIO (check Z-C wiring)");
+  }
+  write_item(o, "zero_cross", "zero_cross", zc_ok ? state_ok() : state_missing(), detail, g_pins.zero_cross);
 #endif
 }
 
 void append_triac_item(JsonObject o) {
 #ifndef METER_ONLY_BUILD
-  const bool zc_ok = g_zc_edges_per_sec >= kZcEdgesMinPerSec;
+  const bool zc_ok = zc_ok_now();
   const bool triac_ok = zc_ok && zc_sync_state > 0;
   write_item(o, "triac_dim", "triac_dim", triac_ok ? state_ok() : (zc_ok ? state_paused() : state_missing()),
              triac_ok ? "Triac timing synchronized to mains"
@@ -167,33 +190,59 @@ void append_temp_item(JsonObject o) {
 }  // namespace
 
 void balansun_hw_presence_tick(unsigned long now_ms) {
-  if (g_last_zc_sample_ms == 0 || (now_ms - g_last_zc_sample_ms) >= 1000UL) {
-    if (g_zc_isr_attached) {
-      int in_d = 0;
-      int raw = 0;
-      TriacReadAndResetCounters(in_d, raw);
-      g_zc_edges_per_sec = (uint16_t)(in_d < 0 ? 0 : in_d);
-    } else {
-      g_zc_edges_per_sec = g_zc_poll_edges_sec;
-      g_zc_poll_edges_sec = 0;
-      if (g_zc_edges_per_sec >= kZcEdgesMinPerSec) {
-        balansun_triac_enable_zc_interrupt();
-        g_zc_isr_attached = true;
-      }
-    }
-    g_last_zc_sample_ms = now_ms;
-  }
 #ifndef METER_ONLY_BUILD
-  if (!g_zc_isr_attached) {
-    // Poll the configured pin (pin_zero_cross): the interrupt is attached on it too.
-    const int lvl = digitalRead(g_pins.zero_cross);
-    if (lvl == HIGH && g_zc_poll_prev_level == LOW && g_zc_poll_edges_sec < 60000) {
-      g_zc_poll_edges_sec++;
+  // The ZC ISR is attached at boot (independent of loop speed). Here we only measure the
+  // edge rate from the monotonic counters and guard against an IRQ storm on a floating pin.
+  if (g_zc_storm_detached) {
+    if ((now_ms - g_zc_storm_since_ms) >= kZcStormRetryMs) {
+      g_zc_storm_detached = false;
+      g_zc_window.primed = false;
+      balansun_triac_enable_zc_interrupt();
+    } else {
+      return;
     }
-    g_zc_poll_prev_level = lvl;
   }
+  if (g_last_zc_sample_ms != 0 && (now_ms - g_last_zc_sample_ms) < 1000UL) {
+    return;
+  }
+  g_last_zc_sample_ms = now_ms == 0 ? 1 : now_ms;
+  uint32_t in = 0, raw = 0;
+  TriacReadCounters(in, raw);
+  uint32_t in_s = 0, raw_s = 0;
+  if (!balansun_zc_rate_sample(g_zc_window, in, raw, now_ms, &in_s, &raw_s)) {
+    return;
+  }
+  g_zc_edges_per_sec = in_s;
+  const BalansunZcHealth measured = balansun_zc_classify(in_s, raw_s);
+  if (measured == BalansunZcHealth::Missing) {
+    if (g_zc_bad_streak < 255) g_zc_bad_streak++;
+    // Keep the last reported state until zero-cross has been gone for several seconds.
+    if (g_zc_bad_streak >= kZcMissingAfterBadWindows) g_zc_health = BalansunZcHealth::Missing;
+  } else {
+    g_zc_bad_streak = 0;
+    g_zc_health = measured;
+  }
+  if (g_zc_health == BalansunZcHealth::Storm) {
+    balansun_triac_disable_zc_interrupt();
+    g_zc_storm_detached = true;
+    g_zc_storm_since_ms = now_ms;
+    g_zc_ok_since_ms = 0;
+    Serial.printf("ZC IRQ storm (%u raw edges/s): interrupt detached, retry in 30 s\n", (unsigned)raw_s);
+    return;
+  }
+  if (measured == BalansunZcHealth::Ok) {
+    if (g_zc_ok_since_ms == 0) g_zc_ok_since_ms = now_ms == 0 ? 1 : now_ms;
+  } else {
+    g_zc_ok_since_ms = 0;
+  }
+#else
+  (void)now_ms;
 #endif
 }
+
+bool balansun_hw_presence_zc_ok(void) { return zc_ok_now(); }
+
+unsigned long balansun_hw_presence_zc_ok_since_ms(void) { return zc_ok_now() ? g_zc_ok_since_ms : 0; }
 
 void balansun_hw_presence_on_jsy_poll(bool uart_ready, bool frame_ok) {
   g_jsy_uart_attempted = true;

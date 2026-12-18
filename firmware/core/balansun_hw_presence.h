@@ -5,6 +5,12 @@
 /** Periodic sampling (ZC edge rate); call from balansun_loop. */
 void balansun_hw_presence_tick(unsigned long now_ms);
 
+/** Live zero-cross health from the last 1 s window. */
+bool balansun_hw_presence_zc_ok(void);
+
+/** millis() since zero-cross has been continuously ok (0 = not ok). */
+unsigned long balansun_hw_presence_zc_ok_since_ms(void);
+
 /** JSY Modbus poll outcome (metering task / core 0). */
 void balansun_hw_presence_on_jsy_poll(bool uart_ready, bool frame_ok);
 

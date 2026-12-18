@@ -24,8 +24,8 @@ volatile uint32_t last_zc_us = 0;
 volatile int phase_delay_ticks = 0;
 volatile int triac_delay_percent = 100;
 volatile int16_t zc_sync_state = 0;
-volatile int IT_half_period = 0;
-volatile int IT_half_period_in = 0;
+volatile uint32_t IT_half_period = 0;
+volatile uint32_t IT_half_period_in = 0;
 hw_timer_t *timer = nullptr;
 hw_timer_t *timer10ms = nullptr;
 
@@ -191,10 +191,12 @@ void balansun_triac_poll_hw(void) {
 #endif
 }
 
+static bool g_zc_attached = false;
+static unsigned long g_zc_attached_since_ms = 0;
+
 void balansun_triac_enable_zc_interrupt(void) {
 #ifndef METER_ONLY_BUILD
-  static bool attached = false;
-  if (attached) {
+  if (g_zc_attached) {
     return;
   }
 #if CONFIG_IDF_TARGET_ESP32S3
@@ -202,9 +204,30 @@ void balansun_triac_enable_zc_interrupt(void) {
 #else
   attachInterrupt(g_pins.zero_cross, balansun_zc_isr, RISING);
 #endif
-  attached = true;
+  g_zc_attached = true;
+  g_zc_attached_since_ms = millis();
+  if (g_zc_attached_since_ms == 0) g_zc_attached_since_ms = 1;
 #endif
 }
+
+void balansun_triac_disable_zc_interrupt(void) {
+#ifndef METER_ONLY_BUILD
+  if (!g_zc_attached) {
+    return;
+  }
+#if CONFIG_IDF_TARGET_ESP32S3
+  gpio_isr_handler_remove(static_cast<gpio_num_t>(g_pins.zero_cross));
+#else
+  detachInterrupt(g_pins.zero_cross);
+#endif
+  g_zc_attached = false;
+  g_zc_attached_since_ms = 0;
+#endif
+}
+
+bool balansun_triac_zc_interrupt_attached(void) { return g_zc_attached; }
+
+unsigned long balansun_triac_zc_attached_since_ms(void) { return g_zc_attached_since_ms; }
 
 void balansun_triac_hw_init(void) {
 #ifndef METER_ONLY_BUILD
